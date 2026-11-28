@@ -50,6 +50,8 @@ async function listPages<T>(load: (page: number) => Promise<{ items: T[]; pagina
 }
 
 const missing = (error: unknown) => error instanceof SandboxApiException && error.statusCode === 404;
+const requestTimeoutSeconds = 90;
+const maxTtlSeconds = 86_400;
 function validateDigest(value: string) {
   if (!/^[0-9a-f]{64}$/.test(value)) throw new Error("Invalid checkout digest");
 }
@@ -63,14 +65,14 @@ export class OpenSandboxWorkspace {
       throw new Error("Configure a lifecycle API key and immutable workspace image digest");
     }
     const ttl = config.ttlSeconds ?? 1800;
-    if (!Number.isSafeInteger(ttl) || ttl < 60 || ttl > 86_400) throw new Error("Invalid sandbox TTL");
+    if (!Number.isSafeInteger(ttl) || ttl < 60 || ttl > maxTtlSeconds) throw new Error("Invalid sandbox TTL");
     if (config.dependencyHosts?.some(host => host.length > 253 ||
         !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host))) {
       throw new Error("Dependency egress requires exact DNS hostnames");
     }
     this.config = config;
     this.journal = journal;
-    const connectionConfig = new ConnectionConfig({ domain: config.url, apiKey: config.apiKey, requestTimeoutSeconds: 90 });
+    const connectionConfig = new ConnectionConfig({ domain: config.url, apiKey: config.apiKey, requestTimeoutSeconds });
     this.api = api ?? createDefaultAdapterFactory().createLifecycleStack({
       connectionConfig, lifecycleBaseUrl: connectionConfig.getBaseUrl(),
     }).sandboxes;
@@ -81,14 +83,20 @@ export class OpenSandboxWorkspace {
       .update(JSON.stringify(["execd-v1", ...Object.values(metadata(identity))])).digest("hex");
   }
 
-  async reconcileProvision(identity: SandboxIdentity, snapshotId?: string): Promise<SandboxInfo | null> {
+  provisionCleanupDeadline(legacy = false) {
+    // Older operation records did not capture the lease or the time of dispatch.
+    const ttl = legacy ? maxTtlSeconds : (this.config.ttlSeconds ?? 1800);
+    return Date.now() + (requestTimeoutSeconds + ttl) * 1000;
+  }
+
+  async reconcileProvision(identity: SandboxIdentity, snapshotId?: string, mode: "attach" | "cleanup" = "attach"): Promise<SandboxInfo | null> {
     const labels = metadata(identity);
     const all = await listPages(page => this.api.listSandboxes({ metadata: labels, page, pageSize: 100 }));
     const matches = all.filter(info => Object.entries(labels).every(([key, value]) => info.metadata?.[key] === value));
     if (matches.length > 1) throw new Error("Multiple sandboxes match the persisted provision attempt");
     const match = matches[0];
     if (match && (match.snapshotId !== snapshotId || (!snapshotId && match.image?.uri !== this.config.image) ||
-        !match.expiresAt || match.expiresAt.getTime() <= Date.now())) throw new Error("Sandbox identity or expiration mismatch");
+        !match.expiresAt || (mode === "attach" && match.expiresAt.getTime() <= Date.now()))) throw new Error("Sandbox identity or expiration mismatch");
     return match ?? null;
   }
 

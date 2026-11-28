@@ -33,6 +33,16 @@ it("keeps an inconclusive write unresolved and refuses asynchronous provider fai
   expect(createSnapshot).not.toHaveBeenCalled();
 });
 
+it("can dispose of an expired provision while refusing to attach to it", async () => {
+  const entry = { id: "expired", image: { uri: cfg.image }, expiresAt: new Date(0),
+    metadata: { harness: "cloud-agent", task: identity.taskId, attempt: identity.attempt, generation: "1" } };
+  const provider = new OpenSandboxWorkspace(cfg, journal, {
+    listSandboxes: async () => ({items: [entry]}),
+  } as unknown as Sandboxes);
+  await expect(provider.reconcileProvision(identity)).rejects.toThrow("expiration mismatch");
+  expect(await provider.reconcileProvision(identity, undefined, "cleanup")).toEqual(entry);
+});
+
 it("reapplies the operator's exact dependency host allowlist on creation and restore", async () => {
   const createSandbox = vi.fn().mockResolvedValue({ id: "sandbox" });
   const provider = new OpenSandboxWorkspace({ ...cfg, dependencyHosts: ["registry.npmjs.org"] }, journal, { createSandbox } as unknown as Sandboxes);

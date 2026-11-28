@@ -52,14 +52,29 @@ export class Workspaces {
     }
     await this.catalog.setWorkspace(task.id, task.generation, null)
   }
+  private async discardProvision(task: Task, op: Operation, remote: OpenSandboxWorkspace) {
+    if (op.data.dispatch === 'prepared') return
+    if (typeof op.data.deletingId === 'string') return remote.destroy(op.data.deletingId)
+    const found = await remote.reconcileProvision(op.data.identity as SandboxIdentity, task.checkpoint?.reference, 'cleanup')
+    if (found) {
+      // Persist the provider ID first so a lost deletion reply can be checked by ID.
+      await this.catalog.annotate(task.id, op.generation, op.operation_id, { deletingId: found.id })
+      return remote.destroy(found.id)
+    }
+    if (!['cancelling', 'cancelled', 'completed'].includes(task.phase))
+      throw new Error('Provider has no confirmed record for the provision attempt')
+    // This attempt could only start a sleeping container. An exec session requires a settled provision.
+    if (typeof op.data.reconcileUntil === 'number' && Date.now() >= op.data.reconcileUntil) return
+    if (typeof op.data.reconcileUntil !== 'number') {
+      await this.catalog.annotate(task.id, op.generation, op.operation_id, {
+        reconcileUntil: remote.provisionCleanupDeadline(true),
+      })
+    }
+    throw new Error('Waiting for an uncertain sandbox creation to expire')
+  }
   async reconcile(task: Task, op: Operation) {
     if (op.kind === 'provision' && this.remote) {
-      const found = await this.remote.reconcileProvision(
-        op.data.identity as SandboxIdentity,
-        task.checkpoint?.reference,
-      )
-      if (!found) throw new Error('Provider has no confirmed record for the provision attempt')
-      await this.remote.destroy(found.id)
+      await this.discardProvision(task, op, this.remote)
       await this.catalog.finish(task.id, op.operation_id)
       return
     }
@@ -103,7 +118,10 @@ export class Workspaces {
         throw new Error('Remote task has incompatible checkpoint')
       const attempt = randomUUID()
       const identity = { taskId: task.id, generation: task.generation, attempt }
-      await this.catalog.startOperation(task.id, task.generation, attempt, 'provision', { identity })
+      await this.catalog.startOperation(task.id, task.generation, attempt, 'provision', { identity, dispatch: 'prepared' })
+      await this.catalog.annotate(task.id, task.generation, attempt, {
+        dispatch: 'sent', reconcileUntil: remote.provisionCleanupDeadline(),
+      })
       const id = await remote.provision(identity, task.checkpoint?.reference)
       await this.catalog.setWorkspace(task.id, task.generation, {
         kind: 'native',
