@@ -1,0 +1,10 @@
+**
+!node_modules/
+!node_modules/@earendil-works/
+!node_modules/@earendil-works/pi-env/
+!node_modules/@earendil-works/pi-env/bin/
+!node_modules/@earendil-works/pi-env/bin/pi-env-linux-*/
+!node_modules/@earendil-works/pi-env/bin/pi-env-linux-*/pi-env
+!images/
+!images/workspace/
+!images/workspace/digest.py

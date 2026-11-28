@@ -1,0 +1,32 @@
+# The lifecycle container reads OPENSANDBOX_SERVER_API_KEY from its environment.
+# The controller runs on this Docker host. Data-plane ports bind only to loopback.
+[server]
+host = "0.0.0.0"
+port = 8080
+eip = "127.0.0.1"
+
+[runtime]
+type = "docker"
+execd_image = "opensandbox/execd@sha256:6b12d17844ac7167271488302c71934e47f76abb9ddab19ec8529bd1c1c56b23"
+execd_run_as_init = true
+
+[docker]
+network_mode = "bridge"
+host_ip = "host.docker.internal"
+publish_host = "127.0.0.1"
+drop_capabilities = ["AUDIT_WRITE","MKNOD","NET_ADMIN","NET_RAW","SYS_ADMIN","SYS_MODULE","SYS_PTRACE","SYS_TIME","SYS_TTY_CONFIG"]
+no_new_privileges = true
+pids_limit = 512
+
+[egress]
+image = "opensandbox/egress@sha256:84b98d3b5989a87389c977f6433f8cd3c7998d03aa15aaae41ebcb15b7eb8000"
+mode = "dns+nft"
+disable_ipv6 = true
+readiness_timeout_seconds = 30
+
+[ingress]
+mode = "direct"
+
+[store]
+type = "sqlite"
+path = "/data/opensandbox.db"
