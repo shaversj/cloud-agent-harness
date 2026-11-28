@@ -103,7 +103,7 @@ export type Pull = {
   number: number
   html_url: string
   state: 'open' | 'closed'
-  head: { ref: string; repo: { full_name: string } | null }
+  head: { ref: string; sha: string; repo: { full_name: string } | null }
   base: { ref: string; repo: { full_name: string } }
 }
 export class UncertainPublication extends Error {}

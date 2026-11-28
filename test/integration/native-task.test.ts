@@ -84,7 +84,7 @@ for(const mode of ['local','native'] as const) {
         revisions.push(content);receipts.set(task.id,revisions)
         const number=task.pr_number??receipts.size
         prs.set(number,{branch:task.branch,head:proof.commit,closed:false})
-        return {state:'open',number,html_url:'https://github.com/'+repo.slug+'/pull/'+number,head:{ref:task.branch,repo:{full_name:repo.slug}},base:{ref:'main',repo:{full_name:repo.slug}}}
+        return {state:'open',number,html_url:'https://github.com/'+repo.slug+'/pull/'+number,head:{ref:task.branch,sha:proof.commit,repo:{full_name:repo.slug}},base:{ref:'main',repo:{full_name:repo.slug}}}
       }})
     try {
       const ids=await Promise.all(['ALPHA','BETA'].map(prompt=>catalog.create({repo:repo.slug,owner,key:randomUUID(),base,model:'fixture/coding',prompt,ttlMs:180000,ciLimit:2})))

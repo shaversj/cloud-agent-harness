@@ -14,7 +14,7 @@ import { settleOperation } from '../store/catalog.ts'
 import type { Catalog, Operation, Phase, Task, Verification } from '../store/catalog.ts'
 import { PostgresStorage } from '../store/pi-postgres.ts'
 import { exportBundle, scrub, verify } from './verification.ts'
-import { entryText, savedTranscript, transcript } from './transcript.ts'
+import { entryText, savedTranscriptReader, transcript } from './transcript.ts'
 
 type CodingSession = Awaited<ReturnType<typeof openCodingSession>>
 type Active = {
@@ -48,12 +48,14 @@ export interface Services {
 export class Scheduler {
   readonly services: Services
   readonly active = new Map<string, Active>()
+  readonly #savedTranscript: ReturnType<typeof savedTranscriptReader>
   #stopped = false
   #feedback?: Promise<void>
   constructor(services: Services) {
     if (!Number.isSafeInteger(services.concurrency) || services.concurrency < 1)
       throw new Error('Concurrency must be positive')
     this.services = services
+    this.#savedTranscript = savedTranscriptReader(services.catalog.db, services.models)
   }
   private get catalog() {
     return this.services.catalog
@@ -77,7 +79,7 @@ export class Scheduler {
         if (active.session) throw e
       }
     }
-    return savedTranscript(this.catalog.db, task.id, this.services.models, before)
+    return this.#savedTranscript(task.id, before)
   }
   private log(id: string, event: string, extra: Record<string, unknown> = {}) {
     console.info(JSON.stringify({ task: id, event, ...extra }))
@@ -337,12 +339,12 @@ export class Scheduler {
       }
     }
   }
-  private async finishTurn(task: Task, phase: Phase, closed = false) {
+  private async finishTurn(task: Task, phase: Phase) {
     await this.catalog.db.transaction((c) =>
       c.query(
-        `UPDATE app.tasks SET phase=CASE WHEN NOT $4 AND EXISTS(SELECT 1 FROM app.inputs WHERE task_id=$1 AND NOT delivered)
+        `UPDATE app.tasks SET phase=CASE WHEN EXISTS(SELECT 1 FROM app.inputs WHERE task_id=$1 AND NOT delivered)
       THEN 'queued' ELSE $3 END WHERE id=$1 AND generation=$2 AND phase='publishing'`,
-        [task.id, task.generation, phase, closed],
+        [task.id, task.generation, phase],
       ),
     )
   }
@@ -375,18 +377,19 @@ export class Scheduler {
         await checkActive()
       }
     }
+    const closed = result.state === 'closed'
+    const confirmed = result.head.sha === proof.commit
+    if (!closed && !confirmed) throw new UncertainPublication('Pull request head differs from the tested commit')
     await this.catalog.db.transaction(async (c) => {
       await c.query(
-        `UPDATE app.tasks SET pr_number=$3,pr_url=$4,published_sha=$5 WHERE id=$1 AND generation=$2`,
-        [task.id, task.generation, result.number, result.html_url, proof.commit],
+        `UPDATE app.tasks SET pr_number=$3,pr_url=$4,published_sha=coalesce($5,published_sha),
+          phase=CASE WHEN $6 THEN 'completed' WHEN phase<>'publishing' THEN phase
+            WHEN EXISTS(SELECT 1 FROM app.inputs WHERE task_id=$1 AND NOT delivered) THEN 'queued'
+            ELSE 'waiting' END WHERE id=$1 AND generation=$2`,
+        [task.id, task.generation, result.number, result.html_url, confirmed ? proof.commit : null, closed],
       )
       await settleOperation(c, task.id, op.operation_id)
     })
-    await this.finishTurn(
-      task,
-      result.state === 'closed' ? 'completed' : 'waiting',
-      result.state === 'closed',
-    )
   }
   private async cleanup(task: Task, phase: Phase) {
     const allowed = await this.catalog.db.transaction(

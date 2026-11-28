@@ -44,7 +44,35 @@ export async function transcript(
     usage: modelUsage(await harness.usage(ctx), models),
   }
 }
-export async function savedTranscript(
+export function savedTranscriptReader(db: Database, models: Models) {
+  const recent = new Map<string, { seq: string; page: Promise<Detail> }>()
+  return async (id: string, before?: number): Promise<Detail> => {
+    if (before !== undefined) return savedTranscript(db, id, models, before)
+    const seq = await db.transaction(async client =>
+      (await client.query<{seq: string}>(
+        'SELECT seq FROM pi.commits WHERE task_id=$1 ORDER BY seq DESC LIMIT 1', [id],
+      )).rows[0]?.seq ?? '0',
+    )
+    const cached = recent.get(id)
+    recent.delete(id)
+    if (cached?.seq === seq) {
+      recent.set(id, cached)
+      return cached.page
+    }
+    // Bound retained scrubbed pages while sharing the same replay across concurrent viewers.
+    if (recent.size >= 32) recent.delete(recent.keys().next().value!)
+    const page = savedTranscript(db, id, models)
+    recent.set(id, {seq, page})
+    try {
+      return await page
+    } catch (error) {
+      if (recent.get(id)?.page === page) recent.delete(id)
+      throw error
+    }
+  }
+}
+
+async function savedTranscript(
   db: Database,
   id: string,
   models: Models,

@@ -50,6 +50,7 @@ export type Operation = {
 }
 export type Input = { id: string; request_id: string; body: string; kind: string }
 export class Conflict extends Error {}
+export class RecoveryPending extends Conflict {}
 export type Submission = {
   owner: string
   key: string
@@ -309,9 +310,11 @@ export class Catalog {
       if (expected && (task.pr_number !== expected.pr || task.published_sha !== expected.head))
         throw new Conflict('Pull request head changed')
       const failedCheck = task.phase === 'attention' && !task.reason_operation && task.verification && task.verification.exitCode !== 0
-      if (['completed', 'cancelling', 'cancelled'].includes(task.phase) || (task.phase === 'attention' && !(failedCheck && kind === 'message')))
+      if (['completed', 'cancelling', 'cancelled'].includes(task.phase))
         throw new Conflict('Task cannot receive input in its current phase')
       if (kind === 'ci' && task.ci_remaining === 0) return false
+      if (task.phase === 'attention' && !(failedCheck && kind === 'message'))
+        throw new RecoveryPending('Task is awaiting recovery')
       await c.query('INSERT INTO app.inputs(task_id,request_id,body,kind) VALUES($1,$2,$3,$4)', [
         id,
         key,

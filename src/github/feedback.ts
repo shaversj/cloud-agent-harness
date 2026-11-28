@@ -2,7 +2,7 @@ import { ApiError, shaPattern } from './app.ts'
 import type { GitHubApp, Repository } from './app.ts'
 import { receiveWebhook } from './webhooks.ts'
 import type { Notice } from './webhooks.ts'
-import { Conflict } from '../store/catalog.ts'
+import { Conflict, RecoveryPending } from '../store/catalog.ts'
 import type { Catalog, Task } from '../store/catalog.ts'
 
 type RepoInfo = { id: number; full_name: string }
@@ -62,7 +62,7 @@ export class Feedback {
         await this.processReceipt(row)
       } catch (error) {
         db.signal.throwIfAborted()
-        if (!(error instanceof Conflict)) {
+        if (error instanceof RecoveryPending || !(error instanceof Conflict)) {
           await db.transaction(c => c.query(`UPDATE app.webhook_receipts SET attempts=attempts+1,
             available_at=now()+least(300,5 * (1 << least(attempts,6)))*interval '1 second' WHERE delivery=$1`, [row.delivery]))
           console.warn(JSON.stringify({ event: 'github_receipt_deferred', delivery: row.delivery, status: error instanceof ApiError ? error.status : undefined }))
@@ -166,7 +166,7 @@ export class Feedback {
         AND published_sha=$3 AND pr_number IS NOT NULL AND phase<>'completed'`, [repo.slug, run.head_branch, run.head_sha])).rows[0])
       if (!task) return this.deferPublication(repo, run.head_branch, run.head_sha)
     } else return
-    if (task.ci_remaining === 0 || ['attention','cancelled','cancelling'].includes(task.phase)) return
+    if (task.ci_remaining === 0 || ['cancelled','cancelling'].includes(task.phase)) return
 
     const jobs = await this.app.api<{ jobs: { name: string; conclusion: string }[] }>(token, runPath + '/attempts/' + n.attempt + '/jobs?per_page=10')
     const failedJobs = jobs.jobs.slice(0, 10).filter(job => ['failure','timed_out'].includes(job.conclusion))

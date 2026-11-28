@@ -175,6 +175,26 @@ it('does not lose a receipt during a GitHub outage or run pending feedback after
   expect((await catalog.get(task.id)).phase).toBe('cancelling')
 })
 
+it('holds signed feedback through recovery and rechecks eligibility before admitting it once', async () => {
+  await db.transaction(c => c.query("UPDATE app.tasks SET phase='attention' WHERE id=$1", [task.id]))
+  const id = randomUUID(), alias = randomUUID(), ci = randomUUID()
+  const run = runFixture(numbers.run)
+  runs.set(run.id, run)
+  for (const delivery of [id, alias]) await feedback.receive(signed('issue_comment', comment(42), delivery))
+  await feedback.receive(signed('workflow_run', workflow(run.id), ci))
+  await feedback.tick()
+  expect(await inputs('comment')).toHaveLength(0)
+  expect(await inputs('ci')).toHaveLength(0)
+  expect(await catalog.get(task.id)).toMatchObject({phase: 'attention', ci_remaining: 3})
+  await restart()
+  await catalog.control(task.id, 'resume')
+  await db.transaction(c => c.query('UPDATE app.webhook_receipts SET available_at=now() WHERE delivery=ANY($1)', [[id, alias, ci]]))
+  await feedback.tick()
+  expect(await inputs('comment')).toHaveLength(1)
+  expect(await inputs('ci')).toHaveLength(1)
+  expect((await catalog.get(task.id)).ci_remaining).toBe(2)
+})
+
 it('accepts a PR head and current merge ref, preserving the configured CI budget across new heads, simultaneous failures and restarts', async () => {
   async function deliver(run: ReturnType<typeof runFixture>) {
     runs.set(run.id, run)
