@@ -1,6 +1,15 @@
 # Cloud Agent Harness
 
-Give the service a repository and an instruction. It runs Pi Durable in a Node.js control plane, edits a private OpenSandbox checkout and publishes the tested commit through a GitHub App. You can close the browser, reconnect to the same task and steer it from the UI or the pull request. A human reviews and merges.
+Cloud Agent Harness is a self-hosted coding agent that runs on a single Docker host. Choose a GitHub repository and describe a change through the web UI or REST API. The harness runs Pi Durable in a Node.js service, edits an isolated checkout, and runs the repository’s verification command before opening a pull request for human review.
+
+## Features
+
+- **Resume interrupted work.** PostgreSQL 19 preserves the conversation, and verified OpenSandbox snapshots restore the checkout, including uncommitted edits.
+- **Run tasks in parallel.** Each task starts from a pinned commit in its own sandbox. You choose how many tasks can run at once.
+- **Use project instructions and skills.** The agent reads directory-specific `AGENTS.md` files and discovers skills in `.pi/skills/` and `.agents/skills/`.
+- **Steer a running task.** Reopen its URL to follow the transcript or send a new instruction. Work continues when you close the browser.
+- **Respond to review and CI.** Authorized PR comments and failed runs from eligible GitHub Actions workflows can resume the same conversation and produce a new tested commit on the same PR. A human decides when to merge.
+- **Choose a model per task.** MiniMax M3 is the default. You can select another model from your configured Pi AI providers.
 
 ![The Node.js control plane runs Pi, calls MiniMax M3, stores task history in PostgreSQL, and edits an isolated OpenSandbox checkout. It publishes tested commits to GitHub, where review and CI feedback can resume the task.](docs/system-overview.svg)
 
