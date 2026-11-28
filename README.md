@@ -17,23 +17,58 @@ For details on checkpoint recovery and how the tested commit reaches the pull re
 
 ## Run on one Docker host
 
-Use Node.js 24, Git, Make, Docker Engine on Linux and Docker Compose with support for inline configs. The example reserves `172.31.247.0/24` for the private sandbox control network. Run one OpenSandbox lifecycle server per Docker daemon. The local development and provider test instructions also cover macOS.
+Start in the repository root on a Linux host with Node.js 24, Git, Make, Docker Engine, and Docker Compose with inline config support.
 
-1. Install dependencies and build the workload image. The container includes Git, Python, Node and the pinned Pi Env daemon. Add tools required by your repositories to its Dockerfile and rebuild it before starting tasks.
+1. **Build the workspace image.** The last line prints the `WORKSPACE_IMAGE=sha256:…` setting for the next step.
 
    ```sh
    npm ci
    make workspace-image
    ```
 
-2. If this is a new installation, copy `.env.example` to `.env` and restrict its permissions. In `.env`, replace the `WORKSPACE_IMAGE` line with the one printed by `make workspace-image`. Update this setting whenever you rebuild the image. Supply independent PostgreSQL, lifecycle and user passwords, the MiniMax API key, the GitHub App ID, signing-key file and webhook secret. Mount a private key readable by the app’s UID 1000. Keep the key and operator configuration outside version control.
-3. Copy [the repository and user configuration](config/harness.example.json) to a private file and set `HARNESS_CONFIG_PATH` to its path. Set each repository’s installation ID, base branch, one verification command, eligible workflows and allowed users. The default model is `minimax/MiniMax-M3`. Configure other Pi AI providers through `CONTROLLER_ENV_FILE`. Remote dependency egress starts closed. List any required dependency hosts explicitly.
-4. Install the GitHub App on the selected repositories with the permissions and events in [the App example](config/github-app.example.yml). Set its webhook URL to `https://YOUR_HOST/hooks/github`. For a public deployment, set the public hostname and bind address so GitHub can reach the TLS edge. The default listens on loopback.
-5. Run `make up` to start the services and wait for readiness. Open the HTTPS address, sign in with a configured user, choose a repository and submit a task. Verification results, the PR link and recovery actions appear in the task view.
+2. **Configure credentials and repository access.**
+   - If `.env` is missing, copy [.env.example](.env.example) to `.env` and run `chmod 600 .env`. Replace the `WORKSPACE_IMAGE` line with the build output. Set the MiniMax API key and separate credentials for PostgreSQL, OpenSandbox, and the operator.
+   - Set `HARNESS_CONFIG_PATH` to a private copy of the [repository configuration](config/harness.example.json). Fill in your repository, base branch, verification command, eligible CI workflows, and allowed users.
+3. **Connect the GitHub App.** Install the app on your repository and put its installation ID in the repository configuration. Fill in the GitHub App settings in `.env`. In GitHub, use the same webhook secret and set the URL to `https://YOUR_HOST/hooks/github`. [App permissions and events](config/github-app.example.yml)
+4. **Start the service.** Run `make up` and wait for it to finish. Use the same command on later starts.
+
+<details>
+<summary>Host networking, workspace tools, and provider settings</summary>
+
+- **Networking.** Compose binds to loopback by default and reserves `172.31.247.0/24` for sandbox traffic. For GitHub webhooks, set `HARNESS_PUBLIC_HOST` and `HARNESS_BIND_ADDRESS` so GitHub can reach the HTTPS endpoint. Run one OpenSandbox lifecycle server per Docker daemon.
+- **Workspace tools.** The image includes Git, Python, Node, and the pinned Pi Env daemon. To add tools, edit the [workspace Dockerfile](images/workspace/Dockerfile), rerun `make workspace-image`, and update `WORKSPACE_IMAGE`. If a task downloads dependencies, allow the required hosts in `dependencyHosts`.
+- **Credentials.** Set `GITHUB_APP_ID`, `GITHUB_APP_KEY_PATH`, and `GITHUB_WEBHOOK_SECRET` in `.env`. The app runs as UID 1000 and needs read access to the signing key. Keep the key and private configuration outside version control. Use `CONTROLLER_ENV_FILE` for additional model providers.
+
+</details>
+
+## Verify the installation
+
+Open the configured HTTPS address (`https://localhost` by default on the Docker host) and sign in. Under **New task**, the **Repository** list should show a repository your user can access.
+
+For an end-to-end check, select a test repository, enter a small change, and click **Create task**. Follow the transcript. When the agent makes a change and the configured check passes, the task page should show the verification result and a link to the GitHub pull request.
+
+If a task stops, see [task recovery](docs/operations.md#recover-a-task). For a host replacement, see [backup and restore](docs/operations.md#back-up-and-restore).
+
+<details>
+<summary>Developer and integration tests</summary>
+
+| Command | What it checks |
+|---|---|
+| `npm run typecheck` | TypeScript compatibility with the pinned Pi and OpenSandbox packages. |
+| `npm test` | Storage, task control, recovery, GitHub, and browser behavior. Set `DATABASE_URL` to a disposable PostgreSQL 19 database. Browser tests need Chrome or Chromium (`CHROME_BIN`). An exported `MINIMAX_API_KEY` also enables the live model test. |
+| `npm run test:opensandbox` | Sandbox isolation, Pi Env conformance, and native snapshot recovery on Docker. |
+| `npm run test:opensandbox -- test/integration/native-task.test.ts` | Two tasks across native restores, with real Git bundles and simulated model and GitHub responses. Also requires the disposable database. |
+| `npm run test:compose` | Installation and restore on disposable Docker engines. Requires support for privileged nested engines. |
+| `npm run test:github:live` | **Creates a real branch and pull request** in the designated test repository. |
+| `npm run test:minimax` | A live MiniMax coding turn and token usage when `MINIMAX_API_KEY` is set. |
+
+For the live GitHub test, set `GITHUB_TEST_REPOSITORY`, `GITHUB_TEST_INSTALLATION_ID`, `GITHUB_APP_ID`, and `GITHUB_APP_KEY_FILE`. Set `GITHUB_TEST_BASE` if the base branch differs from `main`.
+
+</details>
 
 ## Submit through the API
 
-The API uses HTTP Basic authentication over TLS. Omit the optional `model` field to select MiniMax M3. Reuse the same idempotency key and payload when retrying an uncertain submission. Curl prompts for the operator password.
+Replace the host and repository with yours. Curl prompts for the operator password.
 
 ```sh
 curl --user operator --json '{"repository":"example/repository","instruction":"Add a test for an empty input."}' \
@@ -42,31 +77,26 @@ curl --user operator --json '{"repository":"example/repository","instruction":"A
   https://agent.example.com/api/tasks
 ```
 
-A 202 response includes the task URL. Use it to follow the transcript, steer the agent and recover an interrupted task. Authorized PR comments and eligible failed GitHub Actions runs feed into the same conversation. The CI retry budget defaults to two per task. [Task API guide](docs/api.md)
+`202 Accepted` includes the task URL. If you retry the same submission, reuse its idempotency key and payload. [Task API guide](docs/api.md)
 
 ## Try the trusted local runner
 
-Use a separate development database and data directory. Start PostgreSQL with `docker compose up -d --wait postgres`, set `DATABASE_URL` to that PostgreSQL 19 database, and export `MINIMAX_API_KEY` or credentials for the provider in `HARNESS_MODEL`. The local command needs Git and `lsof`. It imports the repository’s current commit and writes into a private checkout. Set `HARNESS_VERIFY` to the repository’s verification command.
+Use the CLI to run one task against a trusted local repository. It starts from the repository’s current commit and works in a private checkout on your machine.
+
+- Install Node.js 24, Git, and `lsof`, then run `npm ci` in the harness repository.
+- Point `DATABASE_URL` at a separate PostgreSQL 19 development database and `HARNESS_DATA_DIR` at a development data directory. For a local-only installation, set `POSTGRES_PASSWORD` in `.env` and start PostgreSQL with `docker compose up -d --wait postgres`.
+- Export `MINIMAX_API_KEY`, or set `HARNESS_MODEL` and export that provider’s credentials. Set `HARNESS_VERIFY` to the command that checks your target repository.
+
+This example uses `npm test` to verify the change.
 
 ```sh
 export HARNESS_VERIFY='npm test'
 npm run local -- run /absolute/path/to/trusted-repository 'Handle an empty input'
-npm run local -- resume TASK_ID
-npm run local -- restore TASK_ID /absolute/path/to/new-checkout
 ```
 
-The local runner prints the task ID on submission and the verified checkpoint on completion. The host’s content-addressed archive preserves uncommitted and staged changes. The cloud API exposes only OpenSandbox execution.
+The runner prints the task ID. Use it for either follow-up command.
 
-## Verify the installation
-
-| Command | Evidence |
+| To | Run |
 |---|---|
-| `npm run typecheck` | TypeScript against the pinned Pi and OpenSandbox public packages |
-| `npm test` | Storage, task control, Git publication, signed feedback, recovery and browser fixtures. Point `DATABASE_URL` at a disposable PostgreSQL 19 database. Browser checks require Chrome or `CHROME_BIN`. |
-| `npm run test:opensandbox` | Real Docker, Pi Env conformance, network isolation, native snapshots and replacement after sandbox loss |
-| `npm run test:opensandbox -- test/integration/native-task.test.ts` | Concurrent tasks, verified bundles, signed feedback and CI across native restores. The model and GitHub responses are fixtures. Also needs the disposable PostgreSQL database. |
-| `npm run test:compose` | Start the packaged services on disposable Docker engines and exercise maintenance restore. Requires a Docker environment that supports the test’s privileged nested engines. |
-| `npm run test:github:live` | Creates a branch and opens a PR. Set `GITHUB_TEST_REPOSITORY`, `GITHUB_TEST_INSTALLATION_ID`, `GITHUB_APP_ID` and `GITHUB_APP_KEY_FILE` for the designated test repository. Set `GITHUB_TEST_BASE` if its base branch differs from `main`. |
-| `npm run test:minimax` | Live MiniMax coding turn and usage, when `MINIMAX_API_KEY` is configured |
-
-For a stopped task or a host replacement, see [task recovery](docs/operations.md#recover-a-task) and [backup and restore](docs/operations.md#back-up-and-restore).
+| Resume an interrupted task | `npm run local -- resume TASK_ID` |
+| Restore the verified checkpoint into a new directory | `npm run local -- restore TASK_ID /absolute/path/to/new-checkout` |
