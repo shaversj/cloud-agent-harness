@@ -2,7 +2,9 @@
 
 Give the service a repository and an instruction. It runs Pi Durable in a Node.js control plane, edits a private OpenSandbox checkout and publishes the tested commit through a GitHub App. You can close the browser, reconnect to the same task and steer it from the UI or the pull request. A human reviews and merges.
 
-See the [architecture](docs/architecture.md) for the service diagram and the path from task submission to review.
+![The Node.js control plane runs Pi, calls MiniMax M3, stores task history in PostgreSQL, and edits an isolated OpenSandbox checkout. It publishes tested commits to GitHub, where review and CI feedback can resume the task.](docs/system-overview.svg)
+
+For details on checkpoint recovery and how the tested commit reaches the pull request, see the [architecture guide](docs/architecture.md).
 
 ## Run on one Docker host
 

@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" role="img" aria-labelledby="system-overview-title system-overview-desc" id="system-overview-root">
+  <title id="system-overview-title">Cloud Agent Harness system architecture</title>
+  <desc id="system-overview-desc">A developer submits a task to one Node.js service, where Pi calls MiniMax, records conversation state in PostgreSQL, edits and tests an OpenSandbox checkout, and publishes the verified commit to GitHub for human review.</desc>
+  <defs>
+      <style>#system-overview-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#system-overview-root .diagram-container { overflow-x: visible; }
+}</style>
+    <marker id="system-overview-arrow" viewBox="0 0 8 8" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#536660"/>
+    </marker>
+    <marker id="system-overview-green-arrow" viewBox="0 0 8 8" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#205b47"/>
+    </marker>
+  </defs>
+  <rect width="960" height="600" rx="9" fill="#f7f7f4"/>
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" fill="#1e302b">
+    <text x="28" y="60" font-size="32" font-weight="650" letter-spacing="-0.8">System architecture</text>
+    <path d="M28 82 H932" fill="none" stroke="#cdd6d0"/>
+
+    <!-- The first row follows a task from submission to publication. -->
+    <g fill="none" stroke="#205b47" stroke-width="2">
+      <path d="M192 214 H279" marker-end="url(#system-overview-green-arrow)"/>
+      <path d="M680 194 H767" marker-end="url(#system-overview-green-arrow)"/>
+    </g>
+    <g fill="none" stroke="#536660" stroke-width="1.8">
+      <path d="M768 250 H681" stroke-dasharray="5 5" marker-end="url(#system-overview-arrow)"/>
+      <path d="M352 324 V364 Q352 372 344 372 H156 Q148 372 148 380 V439" marker-end="url(#system-overview-arrow)"/>
+      <path d="M480 324 V439" marker-end="url(#system-overview-arrow)"/>
+      <path d="M608 324 V364 Q608 372 616 372 H764 Q772 372 772 380 V439" marker-end="url(#system-overview-arrow)"/>
+    </g>
+
+    <g fill="#f7f7f4">
+      <rect x="209" y="184" width="54" height="22"/>
+      <rect x="196" y="219" width="80" height="22"/>
+      <rect x="681" y="164" width="86" height="22"/>
+      <rect x="680" y="220" width="88" height="22"/>
+      <rect x="685" y="255" width="78" height="22"/>
+      <rect x="184" y="342" width="132" height="22"/>
+      <rect x="487" y="353" width="98" height="22"/>
+      <rect x="623" y="342" width="135" height="22"/>
+    </g>
+    <g font-size="15" font-weight="520" fill="#41594f" text-anchor="middle">
+      <text x="236" y="201">HTTPS</text>
+      <text x="236" y="236">via Caddy</text>
+      <text x="724" y="181">Publish PR</text>
+      <text x="724" y="237">Webhook</text>
+      <text x="724" y="272">via Caddy</text>
+      <text x="250" y="359">Pi AI</text>
+      <text x="493" y="370" text-anchor="start">Save state</text>
+      <text x="690" y="359">Edit and test</text>
+    </g>
+
+    <g data-node="developer">
+      <rect x="28" y="166" width="164" height="110" rx="8" fill="#fff" stroke="#81948a" stroke-width="1.4"/>
+      <text x="46" y="202" font-size="23" font-weight="650">Developer</text>
+      <text x="46" y="231" font-size="16" fill="#455950">Web UI or API</text>
+      <text x="46" y="254" font-size="16" fill="#455950">Submit a task</text>
+    </g>
+
+    <g data-node="controller">
+      <rect x="280" y="108" width="400" height="216" rx="8" fill="#fff" stroke="#205b47" stroke-width="2"/>
+      <path d="M288 108 H672 Q680 108 680 116 V184 H280 V116 Q280 108 288 108 Z" fill="#205b47"/>
+      <text x="302" y="142" fill="#fff" font-size="26" font-weight="640" letter-spacing="-0.5">Node.js control plane</text>
+      <text x="302" y="169" fill="#e2eee5" font-size="16">Hono API · scheduler · Git publisher</text>
+      <text x="302" y="212" font-size="19" font-weight="650">Pi Durable</text>
+      <text x="302" y="236" font-size="16" fill="#455950">Runs the agent loop and calls tools.</text>
+      <path d="M302 252 H658" stroke="#d5ded8" fill="none"/>
+      <text x="302" y="277" font-size="19" font-weight="650">Pi Coding Agent</text>
+      <text x="302" y="301" font-size="16" fill="#455950">Parses skills for the system prompt.</text>
+    </g>
+
+    <g data-node="github">
+      <rect x="768" y="156" width="164" height="128" rx="8" fill="#fff" stroke="#81948a" stroke-width="1.4"/>
+      <text x="786" y="192" font-size="23" font-weight="650">GitHub App</text>
+      <text x="786" y="220" font-size="16" fill="#455950">Tested commit</text>
+      <text x="786" y="243" font-size="16" fill="#455950">Human review</text>
+      <text x="786" y="266" font-size="16" fill="#455950">CI feedback</text>
+    </g>
+
+    <!-- Supporting services hold distinct parts of a remote task. -->
+    <g data-node="model">
+      <rect x="28" y="440" width="240" height="132" rx="8" fill="#fff" stroke="#81948a" stroke-width="1.4"/>
+      <g transform="translate(48 460)" fill="none" stroke="#536660" stroke-width="2" stroke-linecap="round">
+        <path d="M0 11 V15 M5 6 V20 M10 1 V25 M15 8 V18 M20 5 V21 M25 11 V15"/>
+      </g>
+      <text x="84" y="481" font-size="22" font-weight="650">MiniMax M3</text>
+      <text x="48" y="520" font-size="17" fill="#455950">Default coding model</text>
+      <text x="48" y="546" font-size="17" fill="#455950">Configurable per task</text>
+    </g>
+
+    <g data-node="database">
+      <rect x="296" y="440" width="288" height="132" rx="8" fill="#fff" stroke="#81948a" stroke-width="1.4"/>
+      <g transform="translate(316 459)" fill="none" stroke="#536660" stroke-width="1.8">
+        <ellipse cx="13" cy="6" rx="11" ry="4"/>
+        <path d="M2 6 V21 C2 27 24 27 24 21 V6 M2 13 C2 19 24 19 24 13"/>
+      </g>
+      <text x="352" y="481" font-size="22" font-weight="650">PostgreSQL 19</text>
+      <text x="316" y="520" font-size="17" fill="#455950">Tasks and session history</text>
+      <text x="316" y="546" font-size="17" fill="#455950">Checkpoint IDs and digests</text>
+    </g>
+
+    <g data-node="sandbox">
+      <rect x="612" y="440" width="320" height="132" rx="8" fill="#e8f0ea" stroke="#81948a" stroke-width="1.4"/>
+      <g transform="translate(632 460)" fill="none" stroke="#405d50" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M1 3 H25 V23 H1 Z M6 9 L10 13 L6 17 M13 17 H20"/>
+      </g>
+      <text x="668" y="481" font-size="22" font-weight="650">OpenSandbox</text>
+      <text x="632" y="520" font-size="17" fill="#455950">Isolated checkout per task</text>
+      <text x="632" y="546" font-size="17" fill="#455950">Native Docker snapshots</text>
+    </g>
+  </g>
+</svg>
