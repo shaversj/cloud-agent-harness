@@ -3,9 +3,10 @@ const taskId = location.pathname.split('/')[2]
 const taskPath = '/api/tasks/' + encodeURIComponent(taskId || '')
 const retries = new Map()
 let operation = null
-let latestIds = ''
-let latest = []
-let earlier = []
+const activity = new Map()
+let expanded = false
+let newest = 0
+let updates = Promise.resolve()
 let before
 let revision = 0
 let source
@@ -60,7 +61,7 @@ function guard(form, action) {
 async function report(error) {
   if (error.status === 409 && taskId) {
     try {
-      render(await api(taskPath),true)
+      render(await api(taskPath))
       announce(error.message + '. Showing current task state.')
     } catch { announce('The task changed. Reload to get its current state.') }
   } else announce(error.message)
@@ -95,9 +96,9 @@ async function home() {
   })
 }
 
-function renderEntries() {
-  const unique = new Map([...earlier,...latest].map(item=>[item.id,item]))
-  const rows = [...unique.values()].sort((a,b)=>a.id-b.id).map(item=>{
+function renderEntries(entries) {
+  for (const entry of entries) activity.set(entry.id,entry)
+  const rows = [...activity.values()].sort((a,b)=>a.id-b.id).map(item=>{
     const row = element('li','')
     row.append(element('span',item.kind,'kind'),element('pre',item.text))
     return row
@@ -107,17 +108,40 @@ function renderEntries() {
   show('no-activity',!rows.length)
 }
 
-function render(data,fresh = false) {
-  const {task,entries,usage} = data
-  const ids = JSON.stringify(entries.map(item=>item.id))
-  if (fresh || ids !== latestIds || !earlier.length) {
-    earlier = []
+function updateActivity(data,fresh) {
+  if (fresh || !expanded || !data.before) {
+    if (fresh || expanded) {
+      revision++
+      expanded = false
+      updates = Promise.resolve()
+    }
+    activity.clear()
+    newest = data.entries.at(-1)?.id ?? 0
     before = data.before
-    revision++
+    renderEntries(data.entries)
+    return
   }
-  latestIds = ids
-  latest = entries
-  renderEntries()
+  const start = revision
+  updates = updates.then(async () => {
+    if (start !== revision) return
+    const entries = [...data.entries]
+    let cursor = data.before
+    // Polling may skip an entire window while a reader has earlier pages open.
+    while (cursor > newest) {
+      const page = await api(taskPath+'?before='+encodeURIComponent(cursor))
+      if (start !== revision) return
+      entries.push(...page.entries)
+      if (page.before >= cursor) throw new Error('Unable to load the next activity page.')
+      cursor = page.before
+    }
+    newest = Math.max(newest,data.entries.at(-1)?.id ?? 0)
+    renderEntries(entries)
+  }).catch(report)
+}
+
+function render(data,fresh = false) {
+  const {task,usage} = data
+  updateActivity(data,fresh)
   document.title = task.repository + ' · Cloud Agent'
   el('repo-name').textContent = task.repository
   el('task-id').textContent = task.id
@@ -181,25 +205,27 @@ async function detail() {
     const button = el('older')
     button.disabled = true
     const start = revision
+    expanded = true
     try {
       const page = await api(taskPath+'?before='+encodeURIComponent(before))
       if (start !== revision) return
-      earlier = [...page.entries,...earlier]
       before = page.before
-      renderEntries()
+      renderEntries(page.entries)
     } catch(error) { await report(error) }
     finally { button.disabled = false }
   })
   guard(el('steer'),async () => {
-    await api(taskPath+'/messages',{instruction:el('message').value},true)
-    el('message').value = ''
+    const draft = el('message')
+    const instruction = draft.value
+    await api(taskPath+'/messages',{instruction},true)
+    if (draft.value === instruction) draft.value = ''
     announce('Instruction queued.')
     render(await api(taskPath))
   })
   guard(el('resume'),async () => {
     const data = operation ? {operationId:operation,disposition:el('disposition').value} : {}
     await api(taskPath+'/resume',data)
-    render(await api(taskPath),true)
+    render(await api(taskPath))
     announce('Resume requested.')
   })
   el('cancel').addEventListener('click', async () => {
@@ -207,7 +233,7 @@ async function detail() {
     button.disabled = true
     try {
       await api(taskPath+'/cancel',{})
-      render(await api(taskPath),true)
+      render(await api(taskPath))
       announce('Cancellation requested.')
     } catch(error) { await report(error) }
     finally { button.disabled = false }

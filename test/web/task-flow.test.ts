@@ -115,3 +115,68 @@ it.each([{width:1280,height:850},{width:390,height:844}])('submits, reopens, pag
     expect(errors).toEqual([])
   } finally { await context.close() }
 },45_000)
+
+it('keeps paged history and fills a skipped live window while an earlier page is loading', async () => {
+  const context = await browser.newContext({httpCredentials:{username:f.user.name,password:f.user.password}})
+  const release = Promise.withResolvers<void>()
+  const details = f.options.details
+  try {
+    const page = await context.newPage()
+    const task = await f.catalog.create({owner:f.user.name,key:crypto.randomUUID(),repo:'example/repo',base:'1'.repeat(40),
+      model:'minimax/MiniMax-M3',prompt:'Read history',ttlMs:60_000,ciLimit:2})
+    const entry = (id:number) => ({id,kind:'assistant',text:'Activity '+id})
+    f.entries.splice(0,Infinity,...[1,2,3,4].map(entry))
+    await page.goto(origin+'/tasks/'+task.id)
+    await page.getByText('Live updates',{exact:true}).waitFor()
+    const intercepted = Promise.withResolvers<void>()
+    await page.route(/[?]before=3$/, async route => {
+      intercepted.resolve()
+      await release.promise
+      await route.continue()
+    })
+    await page.getByRole('button',{name:'Load earlier activity'}).click()
+    await intercepted.promise
+    f.entries.push(...[5,6,7,8].map(entry))
+    await page.getByText('Activity 8',{exact:true}).waitFor({timeout:8_000})
+    release.resolve()
+    await page.getByText('Activity 1',{exact:true}).waitFor({timeout:4_000})
+    expect(await page.locator('#entries pre').allTextContents()).toEqual([1,2,3,4,5,6,7,8].map(n=>entry(n).text))
+    let disconnect = true
+    f.options.details = async (current,before) => {
+      if (disconnect && current.id === task.id) {
+        disconnect = false
+        throw new Error('End the SSE connection')
+      }
+      return details(current,before)
+    }
+    await page.getByText('Reconnecting…',{exact:true}).waitFor({timeout:8_000})
+    await page.getByText('Activity 1',{exact:true}).waitFor({state:'detached',timeout:8_000})
+    expect(await page.locator('#entries pre').allTextContents()).toEqual(['Activity 7','Activity 8'])
+  } finally { release.resolve(); f.options.details=details; await context.close() }
+},20_000)
+
+it('keeps a follow-up draft typed while the previous instruction is submitting', async () => {
+  const context = await browser.newContext({httpCredentials:{username:f.user.name,password:f.user.password}})
+  const release = Promise.withResolvers<void>()
+  try {
+    const task = await f.catalog.create({owner:f.user.name,key:crypto.randomUUID(),repo:'example/repo',base:'1'.repeat(40),
+      model:'minimax/MiniMax-M3',prompt:'Steer task',ttlMs:60_000,ciLimit:2})
+    const page = await context.newPage()
+    await page.goto(origin+'/tasks/'+task.id)
+    const draft = page.getByLabel('Follow-up instruction')
+    await draft.fill('Check the result')
+    const intercepted = Promise.withResolvers<void>()
+    await page.route('**/messages', async route => {
+      intercepted.resolve()
+      await release.promise
+      await route.continue()
+    })
+    await page.getByRole('button',{name:'Send instruction'}).click()
+    await intercepted.promise
+    await draft.fill('Also inspect the logs')
+    release.resolve()
+    await page.getByText('Instruction queued.',{exact:true}).waitFor()
+    expect(await draft.inputValue()).toBe('Also inspect the logs')
+    expect((await f.catalog.inputs(task.id)).map(message=>message.body)).toEqual(['Steer task','Check the result'])
+  } finally { release.resolve(); await context.close() }
+},15_000)
