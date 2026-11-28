@@ -1,0 +1,18 @@
+# Settings for a private GitHub App. Install on selected repositories only.
+# Set the webhook secret to the same random value as GITHUB_WEBHOOK_SECRET.
+name: Team Cloud Agent
+url: https://agent.example.com
+public: false
+hook_attributes:
+  url: https://agent.example.com/hooks/github
+  active: true
+default_permissions:
+  contents: write
+  pull_requests: write
+  issues: read
+  actions: read
+  metadata: read
+default_events:
+  - issue_comment
+  - workflow_run
+  - pull_request
