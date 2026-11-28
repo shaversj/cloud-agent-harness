@@ -57,4 +57,4 @@ The local runner prints the task ID on submission and the verified checkpoint on
 | `npm run test:github:live` | Live GitHub App branch and pull request in an explicitly named test repository. See the operations guide for the required environment. |
 | `npm run test:minimax` | Live MiniMax coding turn and usage, when `MINIMAX_API_KEY` is configured |
 
-See the [operations guide](docs/operations.md) for recovery, verified integration boundaries and cleanup. The [architecture](docs/architecture.md) and [implementation plan](docs/plans/2026-11-28-1025-feat-durable-cloud-agent-plan.md) describe the design.
+The operations guide covers [service ownership](docs/operations.md#service-ownership), [task recovery](docs/operations.md#recover-a-task) and [backup and restore](docs/operations.md#back-up-and-restore).
