@@ -2,22 +2,23 @@
 
 Give the service a repository and an instruction. It runs Pi Durable in a Node.js control plane, edits a private OpenSandbox checkout and publishes the tested commit through a GitHub App. You can close the browser, reconnect to the same task and steer it from the UI or the pull request. A human reviews and merges.
 
+See the [architecture](docs/architecture.md) for the service diagram and the path from task submission to review.
+
 ## Run on one Docker host
 
-Use Node.js 24, Git, Docker Engine on Linux and Docker Compose with support for inline configs. The example reserves `172.31.247.0/24` for the private sandbox control network. Run one OpenSandbox lifecycle server per Docker daemon. The local development and provider test instructions also cover macOS.
+Use Node.js 24, Git, Make, Docker Engine on Linux and Docker Compose with support for inline configs. The example reserves `172.31.247.0/24` for the private sandbox control network. Run one OpenSandbox lifecycle server per Docker daemon. The local development and provider test instructions also cover macOS.
 
 1. Install dependencies and build the workload image. The container includes Git, Python, Node and the pinned Pi Env daemon. Add tools required by your repositories to its Dockerfile and rebuild it before starting tasks.
 
    ```sh
    npm ci
-   docker build -f images/workspace/Dockerfile -t cloud-agent-workspace:local .
-   docker image inspect cloud-agent-workspace:local --format '{{.Id}}'
+   make workspace-image
    ```
 
-2. Copy `.env.example` to `.env` and restrict its permissions. Set `WORKSPACE_IMAGE` to the immutable ID printed above. Supply independent PostgreSQL, lifecycle and user passwords, the MiniMax API key, the GitHub App ID, signing-key file and webhook secret. Mount a private key readable by the app’s UID 1000. Keep the key and operator configuration outside version control.
+2. If this is a new installation, copy `.env.example` to `.env` and restrict its permissions. In `.env`, replace the `WORKSPACE_IMAGE` line with the one printed by `make workspace-image`. Update this setting whenever you rebuild the image. Supply independent PostgreSQL, lifecycle and user passwords, the MiniMax API key, the GitHub App ID, signing-key file and webhook secret. Mount a private key readable by the app’s UID 1000. Keep the key and operator configuration outside version control.
 3. Copy [the repository and user configuration](config/harness.example.json) to a private file and set `HARNESS_CONFIG_PATH` to its path. Set each repository’s installation ID, base branch, one verification command, eligible workflows and allowed users. The default model is `minimax/MiniMax-M3`. Configure other Pi AI providers through `CONTROLLER_ENV_FILE`. Remote dependency egress starts closed. List any required dependency hosts explicitly.
 4. Install the GitHub App on the selected repositories with the permissions and events in [the App example](config/github-app.example.yml). Set its webhook URL to `https://YOUR_HOST/hooks/github`. For a public deployment, set the public hostname and bind address so GitHub can reach the TLS edge. The default listens on loopback.
-5. Start the services with `docker compose up -d --build --wait`. Open the HTTPS address, sign in with a configured user, choose a repository and submit a task. Verification results, the PR link and recovery actions appear in the task view.
+5. Run `make up` to start the services and wait for readiness. Open the HTTPS address, sign in with a configured user, choose a repository and submit a task. Verification results, the PR link and recovery actions appear in the task view.
 
 ## Submit through the API
 
@@ -30,7 +31,7 @@ curl --user operator --json '{"repository":"example/repository","instruction":"A
   https://agent.example.com/api/tasks
 ```
 
-A 202 response includes the task URL. Read it for the phase and transcript, or open `/api/tasks/{id}/events` for SSE. Use `/messages`, `/cancel` and `/resume` to steer the task. A resume after an uncertain operation requires its current ID and a disposition. Authorized PR comments and eligible failed GitHub Actions runs feed into the same conversation. The CI retry budget defaults to two per task.
+A 202 response includes the task URL. Use it to follow the transcript, steer the agent and recover an interrupted task. Authorized PR comments and eligible failed GitHub Actions runs feed into the same conversation. The CI retry budget defaults to two per task. [Task API guide](docs/api.md)
 
 ## Try the trusted local runner
 
@@ -54,7 +55,7 @@ The local runner prints the task ID on submission and the verified checkpoint on
 | `npm run test:opensandbox` | Real Docker, Pi Env conformance, network isolation, native snapshots and replacement after sandbox loss |
 | `npm run test:opensandbox -- test/integration/native-task.test.ts` | Concurrent tasks, verified bundles, signed feedback and CI across native restores. The model and GitHub responses are fixtures. Also needs the disposable PostgreSQL database. |
 | `npm run test:compose` | Start the packaged services on disposable Docker engines and exercise maintenance restore. Requires a Docker environment that supports the test’s privileged nested engines. |
-| `npm run test:github:live` | Live GitHub App branch and pull request in an explicitly named test repository. See the operations guide for the required environment. |
+| `npm run test:github:live` | Creates a branch and opens a PR. Set `GITHUB_TEST_REPOSITORY`, `GITHUB_TEST_INSTALLATION_ID`, `GITHUB_APP_ID` and `GITHUB_APP_KEY_FILE` for the designated test repository. Set `GITHUB_TEST_BASE` if its base branch differs from `main`. |
 | `npm run test:minimax` | Live MiniMax coding turn and usage, when `MINIMAX_API_KEY` is configured |
 
-The operations guide covers [service ownership](docs/operations.md#service-ownership), [task recovery](docs/operations.md#recover-a-task) and [backup and restore](docs/operations.md#back-up-and-restore).
+For a stopped task or a host replacement, see [task recovery](docs/operations.md#recover-a-task) and [backup and restore](docs/operations.md#back-up-and-restore).

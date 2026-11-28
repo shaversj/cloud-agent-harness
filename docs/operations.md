@@ -1,65 +1,49 @@
-# Running and recovering the harness
-
-## Service ownership
-
-The Hono API, Pi sessions, coordinator and Git publisher share one Node.js process. A session-level PostgreSQL advisory lock gives that process exclusive write ownership. Losing the connection makes the service exit. Compose restarts it, and the new owner reconciles interrupted tasks before reopening them for work. A waiting PR keeps its conversation and verified workspace and releases its concurrency slot.
-
-PostgreSQL 19 holds the catalog, deduplicated inputs, operations and Pi journal. Pi storage rebuilds an in-memory projection of each task’s journal when it opens. Reopen time and memory use grow with the task’s history. The OpenSandbox lifecycle service owns Docker access and stores native snapshot metadata on its own volume. A snapshot’s bytes live in a Docker image on that host.
-
-| Component | Exposed interface | Responsibility |
-|---|---|---|
-| Caddy | HTTPS | TLS and reverse proxy to the app |
-| Hono / Node.js | Task REST API, SSE, signed webhook | User access, task scheduling, Pi ownership, verification and publishing |
-| Pi Durable and Pi AI | In-process APIs | Agent loop, model calls, compaction, submission deduplication and tool recovery |
-| Pi Coding Agent | Public library helpers | Skill parsing and prompt formatting. The harness discovers instructions and skills in the task checkout through `ExecutionEnv`. |
-| OpenSandbox 1.2.1 | Private lifecycle and task execd endpoints | One workload per task, Pi Env pipe, capture, restore and deletion |
-| GitHub App | Installation API, Git HTTPS, signed webhooks | Scoped clone and publication, reviewer authorization and Actions evidence |
-
-Use one lifecycle server for each Docker daemon. A second server can remove an egress sidecar that the first server is still provisioning. Linux Compose binds execd on the gateway of the private provider network. The host-run test fixture uses a separate loopback route on Docker Desktop. Repositories that need to download dependencies must list the required DNS names in the operator configuration. Default-deny egress, distinct workload credentials and the workload user are exercised by provider tests.
+# Harness operations
 
 ## Recover a task
 
-1. Read the task phase, generation, operation ID, last selected checkpoint, verification and PR head through the authenticated task endpoint. Reconnecting to the SSE endpoint starts with a fresh snapshot.
-2. For remote work, the checkout and `.git` are on the writable container layer. After a potentially mutating tool call the service checks for remaining task processes, computes the checkout digest, takes a native snapshot and verifies it in a temporary replacement. PostgreSQL selects a new checkpoint only after the restored digest matches. The task’s disposable cache mount is outside the checkout. Docker image snapshots omit mounted-volume contents.
-3. After workspace loss, the replacement uses the selected native snapshot ID, a fresh execution credential and a new Pi Env session. The service checks the restored digest before enabling tools and reopens the conversation from PostgreSQL. It uses persistent operation metadata to reconcile uncertain provisioning, verification and publication. A mounted volume at the checkout, external Git object directories, background daemons or a digest mismatch break this contract.
-4. When the UI reports an ambiguous shell command, inspect its external effects and submit the matching operation ID and a disposition. The disposition becomes input for the next turn. A cancelled or failed task can retain its last verified checkpoint. A task with a closed PR is terminal. Superseded images remain available while a live workspace, selected checkpoint or pending publication references them.
-5. A lost Git response is reconciled against the actual task branch and PR. A divergent head requires human inspection. If someone closes the PR during publication, the task completes and records the new commit only when GitHub confirms that the PR head reached it. Only the trusted publisher receives installation credentials. It validates the bundle in a clean bare repository and uses an expected-head lease to publish.
+Open the existing task in the UI or fetch `GET /api/tasks/{id}`. Check `phase`, `reason`, `operationId` and the selected checkpoint digest. After a controller restart, the scheduler reconciles interrupted work automatically. A fresh connection to the task’s event stream shows its current state. [Task API and recovery requests](api.md#recover-or-cancel)
 
-Cancellation can stay in `cancelling` when OpenSandbox may have received a create request. The service polls for that exact sandbox and deletes it if found. A successful lookup after the creation request timeout and sandbox lease expire can confirm it is absent. An API outage delays that confirmation. While a task awaits operator recovery, signed review comments and eligible CI failures stay in the inbox. The service checks their eligibility again before delivering them.
+| What you see | What to do |
+|---|---|
+| `waiting` with an open PR | Open the PR for review. The task has released its execution slot. A message or eligible GitHub feedback can start the next turn. |
+| `attention` after a failed verification, with no operation ID | Read the command, exit code and output under `verification`. Send a corrective instruction to continue in the same task. |
+| `attention` or `cancelled` with an operation ID | Inspect the interrupted operation. For a shell command, check any external system it touched. Once you know the outcome, resume with the exact `operationId` and a `disposition` describing what happened. |
+| Publication stopped after the GitHub branch changed | Compare the task branch and PR head on GitHub with `verification.commit` and `publishedSha`. Resolve the unexpected change with the repository owner before resuming. |
+| `cancelling` persists | Keep watching the task. If OpenSandbox received a create request, cleanup waits until it can find and remove the sandbox or confirm its absence after the lease expires. Check lifecycle service health if this persists. |
 
-The local runner accepts trusted repositories. Its private archive preserves Git history, index, binary data, untracked files and file modes. It rejects named credential files, external Git references and out-of-tree symlinks. A local task with an open writer or a checkout exceeding the archive budget pauses. Budget defaults are 64 MiB for local checkpoints and Git bundle handoff, and 2 GiB of file content for remote checkout digest verification. A native snapshot captures the wider writable image layer, so keep operator credentials out of the entire workload.
+For a service-level problem, run these from the Compose project directory. The `app` logs show scheduler and ownership failures. The `lifecycle` logs cover sandbox creation, snapshots and removal.
+
+```sh
+docker compose ps
+docker compose logs --tail=100 app lifecycle
+```
 
 ## Back up and restore
 
-Use an exclusive maintenance window. Drain active tasks, stop local runners and stop the app and lifecycle services. Leave PostgreSQL running for the dump. Preserve the deployment configuration and secrets separately. The backup script checks for service ownership, live workloads and provider metadata before copying the database, lifecycle metadata, controller volume and tagged snapshot images. It verifies the selected local archive digest. If local tasks used a host data directory, include their archives at `archives/` in the maintenance data volume or back up that directory separately.
+A remote task needs both its PostgreSQL conversation and its selected workspace snapshot. The maintenance script exports the database, OpenSandbox metadata, controller data volume and ready snapshot images together. Run it from the Compose project directory. [Backup script](../test/integration/backup.sh)
+
+### Back up the source host
+
+1. Schedule a maintenance window, pause new submissions, let active tasks and sandbox cleanup finish, and stop any local runner using the same database. If a task is waiting for review, record its ID, latest conversation entry, checkpoint digest and published head for the restore check.
+2. Keep the deployment configuration, credentials and pinned app and workload images available separately. Back up Caddy’s TLS volume separately if you need to preserve certificates. If the database references local CLI checkpoints, make their archives available at `archives/<digest>` in the controller data volume before backup.
+3. Leave PostgreSQL running. Stop the app and lifecycle service, then export to a **new directory**. The script checks for live workloads, unresolved snapshots and missing selected checkpoints.
 
 ```sh
 docker compose stop app lifecycle
 sh test/integration/backup.sh backup /absolute/path/to/new-backup
-docker compose up -d --wait
 ```
 
-On the destination, supply the same pinned workload image, operator configuration, signing key and deployment environment. Start with fresh volumes and the same Docker image architecture. Restore the backup before enabling work.
+Keep a copy of the successful backup off the Docker host. For a routine backup, bring the source back with `docker compose up -d --wait`. If you are moving service to a replacement host, leave the source controller stopped during cutover.
+
+### Restore on the destination host
+
+Use the same image architecture, pinned images, deployment configuration and credentials. The destination needs a fresh harness database, empty lifecycle and controller volumes, and no existing snapshot tags with the backed-up IDs. Copy the complete backup directory to the destination.
 
 ```sh
 docker compose up -d --wait postgres
 docker compose create --no-build app
 sh test/integration/backup.sh restore /absolute/path/to/backup
-docker compose up -d --wait
 ```
 
-Check the task URL, conversation, selected checkpoint and PR after startup. Back up Caddy’s TLS data separately when certificate continuity is required. Docker image listing size includes shared base layers. Measure retained image usage and the size of exported backups independently.
-
-## Verification evidence
-
-| Boundary | Result on November 28, 2026 |
-|---|---|
-| Pi and PostgreSQL | All 33 upstream storage conformance cases passed on PostgreSQL 19. Dropping an actual commit reply produced zero false receipts. A new owner recovered the committed root. |
-| Process loss | Child processes were killed during generation, admission, checkpoint acknowledgement and a partial shell write. Replacement preserved the selected checkout and original submission. The interrupted shell required inspection. |
-| Native sandbox | All 29 published Pi Env conformance cases passed. A dirty Git fixture with staged and unstaged binary data, ignored input and an unpublished commit survived source sandbox destruction. Mounted data was excluded. One run measured 572 ms to capture, 2,369 ms to verify and 2,356 ms for replacement and inspection. |
-| Local archive | A checkout of the harness source and tests with a 1 MiB dirty binary produced a 2,175,464-byte archive. Capture took 153 ms and restore took 40 ms on the development Mac. |
-| Two-task lifecycle | Two native tasks edited separate checkouts. The test validated the actual Git bundles. A signed comment and an eligible failed CI run resumed the same task and produced successive tested revisions. The provider and PostgreSQL were real. The model and GitHub endpoints were fixtures. |
-| Browser | Desktop and mobile Chrome exercised authenticated submission, steering, cancellation, SSE reconnect, paged history and two-tab conflict handling. |
-| Compose and host replacement | Two independent Linux/arm64 Docker daemons ran on one Docker Desktop VM. The drill removed the source daemon and volumes, then reopened the same task and native snapshot on the destination. It checked signed webhook deduplication, TLS access, network isolation and the local archive. An example snapshot backup used 130,298,880 bytes including the image base. |
-
-MiniMax M3 and publication to a real GitHub installation require configured accounts. The live GitHub smoke creates a uniquely named branch and opens a PR in the explicitly designated test repository. Set `GITHUB_TEST_REPOSITORY`, `GITHUB_TEST_INSTALLATION_ID`, `GITHUB_APP_ID` and `GITHUB_APP_KEY_FILE`, then run `npm run test:github:live`. A reviewer can close the resulting PR. No live provider or GitHub publication is claimed from the fixture results.
+The restore script verifies checksums before loading images, volumes and the database. If a restore fails partway through, resolve the reported error and retry against a fresh destination. After it succeeds, run `docker compose up -d --wait`. Sign in and open the task list. If you recorded a task before backup, compare its latest conversation entry, checkpoint digest and published head with the source. [Compose restore test](../test/integration/compose.test.ts)
