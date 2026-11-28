@@ -8,6 +8,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-55439}:5432"
+    networks: [database]
     volumes:
       - database:/var/lib/postgresql
     healthcheck:
@@ -15,5 +16,135 @@ services:
       interval: 2s
       timeout: 3s
       retries: 20
+    restart: unless-stopped
+
+  lifecycle:
+    image: opensandbox/server:release-1.2.1@sha256:07f9b39adb8cadf68357dd1b86367068210e960fc4cb50e11b75176387557ea7
+    networks: [provider]
+    environment:
+      OPENSANDBOX_SERVER_API_KEY: ${OPENSANDBOX_API_KEY:-}
+    # Refuse configurations which would drop private routing or snapshot persistence.
+    entrypoint: ["/app/.venv/bin/python", "-c"]
+    command:
+      - |
+        import os, tomli
+        if not os.environ.get("OPENSANDBOX_SERVER_API_KEY", "").strip():
+            raise SystemExit("Set OPENSANDBOX_API_KEY")
+        with open("/etc/opensandbox/config.toml", "rb") as stream:
+            config = tomli.load(stream)
+        required = {"server": {"eip": "172.31.247.1"}, "runtime": {"type": "docker"},
+          "docker": {"network_mode": "bridge", "host_ip": "172.31.247.1", "publish_host": "172.31.247.1", "no_new_privileges": True},
+          "ingress": {"mode": "direct"}, "egress": {"mode": "dns+nft", "disable_ipv6": True},
+          "store": {"type": "sqlite", "path": "/data/opensandbox.db"}}
+        docker = config["docker"]
+        capabilities = {"AUDIT_WRITE","MKNOD","NET_ADMIN","NET_RAW","SYS_ADMIN","SYS_MODULE","SYS_PTRACE","SYS_TIME","SYS_TTY_CONFIG"}
+        if (any(config.get(s, {}).get(k) != v for s, pairs in required.items() for k,v in pairs.items())
+            or not capabilities.issubset(docker.get("drop_capabilities", []))
+            or not (0 < docker.get("pids_limit", 0) <= 512)
+            or docker.get("sandbox_binds") or docker.get("sandbox_env") or config.get("storage", {}).get("allowed_host_paths")):
+            raise SystemExit("Unsupported lifecycle isolation or storage configuration")
+        os.execlp("opensandbox-server", "opensandbox-server", "--config", "/etc/opensandbox/config.toml")
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: ./config/opensandbox.compose.toml
+        target: /etc/opensandbox/config.toml
+        read_only: true
+        bind: {create_host_path: false}
+      - lifecycle:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2).read()"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+    restart: unless-stopped
+
+  app:
+    image: ${HARNESS_APP_IMAGE:-cloud-agent-harness:local}
+    build: .
+    init: true
+    networks: [database, provider, frontend]
+    depends_on:
+      postgres: {condition: service_healthy}
+      lifecycle: {condition: service_healthy}
+    env_file:
+      - path: ${CONTROLLER_ENV_FILE:-./.data/controller.env}
+        required: false
+    environment:
+      DATABASE_URL: postgres://harness@postgres:5432/harness
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      HARNESS_CONFIG: /etc/harness/config.json
+      HARNESS_DATA_DIR: /var/lib/harness
+      HARNESS_USER_OPERATOR_PASSWORD: ${HARNESS_USER_OPERATOR_PASSWORD:-}
+      HARNESS_CONCURRENCY: ${HARNESS_CONCURRENCY:-2}
+      HARNESS_TASK_TTL_SECONDS: ${HARNESS_TASK_TTL_SECONDS:-3600}
+      HARNESS_CI_LIMIT: ${HARNESS_CI_LIMIT:-2}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_KEY_FILE: /run/secrets/github-app.pem
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
+      OPENSANDBOX_URL: http://lifecycle:8080
+      OPENSANDBOX_API_KEY: ${OPENSANDBOX_API_KEY:-}
+      OPENSANDBOX_PRIVATE_ENDPOINT_HOST: 172.31.247.1
+      WORKSPACE_IMAGE: ${WORKSPACE_IMAGE:-}
+    command: ["/bin/sh", "-ec", ': "$${MINIMAX_API_KEY:?Set MINIMAX_API_KEY}"; exec node src/main.ts']
+    volumes:
+      - control:/var/lib/harness
+      - type: bind
+        source: ${HARNESS_CONFIG_PATH:-./config/harness.example.json}
+        target: /etc/harness/config.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GITHUB_APP_KEY_PATH:-./.data/github-app.pem}
+        target: /run/secrets/github-app.pem
+        read_only: true
+        bind: {create_host_path: false}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/tasks').then(r=>process.exit(r.status===401?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  edge:
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    networks: [frontend]
+    depends_on:
+      app: {condition: service_healthy}
+    environment:
+      HARNESS_PUBLIC_HOST: ${HARNESS_PUBLIC_HOST:-localhost}
+    configs:
+      - source: edge
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - tls:/data
+    ports:
+      - "${HARNESS_BIND_ADDRESS:-127.0.0.1}:${HARNESS_HTTPS_PORT:-443}:443"
+      - "${HARNESS_BIND_ADDRESS:-127.0.0.1}:${HARNESS_HTTP_PORT:-80}:80"
+    restart: unless-stopped
+
+configs:
+  edge:
+    content: |
+      {$$HARNESS_PUBLIC_HOST} {
+        reverse_proxy app:3000
+      }
+networks:
+  database: {}
+  frontend: {}
+  provider:
+    ipam:
+      config:
+        - subnet: 172.31.247.0/24
+          gateway: 172.31.247.1
 volumes:
   database:
+  lifecycle:
+  control:
+  tls:

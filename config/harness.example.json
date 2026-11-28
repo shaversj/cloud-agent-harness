@@ -1,0 +1,19 @@
+{
+  "repositories": [
+    {
+      "slug": "example/repository",
+      "baseBranch": "main",
+      "installationId": 1,
+      "verify": "npm test",
+      "workflows": [".github/workflows/ci.yml"]
+    }
+  ],
+  "users": [
+    {
+      "name": "operator",
+      "passwordEnv": "HARNESS_USER_OPERATOR_PASSWORD",
+      "repositories": ["example/repository"]
+    }
+  ],
+  "dependencyHosts": []
+}
