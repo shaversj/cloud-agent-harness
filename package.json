@@ -8,9 +8,18 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --no-file-parallelism",
     "test:storage": "vitest run test/store",
-    "test:recovery": "vitest run test/recovery"
+    "test:recovery": "vitest run --no-file-parallelism test/recovery",
+    "start": "node src/main.ts",
+    "local": "node src/local.ts",
+    "test:control": "vitest run --no-file-parallelism test/control",
+    "test:github": "vitest run --no-file-parallelism test/github",
+    "test:web": "vitest run --no-file-parallelism test/web",
+    "test:minimax": "vitest run test/runtime -t \"MiniMax\"",
+    "test:compose": "RUN_COMPOSE_TEST=1 vitest run --no-file-parallelism test/integration/compose.test.ts",
+    "test:opensandbox": "sh test/workspaces/run-docker.sh",
+    "test:github:live": "RUN_LIVE_GITHUB=1 vitest run test/github/live.test.ts"
   },
   "dependencies": {
     "@alibaba-group/opensandbox": "1.2.1",
@@ -28,6 +37,7 @@
     "@types/node": "24.19.4",
     "@types/pg": "8.23.1",
     "@types/ws": "8.18.2",
+    "playwright-core": "1.65.1",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   }

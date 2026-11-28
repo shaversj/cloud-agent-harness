@@ -8,7 +8,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStorage, UsageDoc } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { configuredModels, DEFAULT_MODEL, listModels, modelUsage, openCodingSession } from "../../src/runtime/session.ts";
 import type { MutationCall, MutationOutcome } from "../../src/runtime/session.ts";
@@ -30,6 +30,7 @@ beforeEach(async () => {
   await mkdir(checkout);
 });
 afterEach(async () => {
+  vi.unstubAllEnvs();
   while (close.length) await close.pop()!();
   await rm(host, { recursive: true, force: true });
 });
@@ -43,8 +44,10 @@ const tool = (name: string, args: Record<string, string | number | {oldText:stri
   fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 
 it("uses checkout rules and skills for a real edit, tests and Git diff, and retains them across compaction and reopen", async () => {
+  vi.stubEnv("HOME", host);
+  vi.stubEnv("PI_CODING_AGENT_DIR", join(host, ".pi/agent"));
   await file(join(host, "AGENTS.md"), "HOST INSTRUCTIONS");
-  await file(join(host, ".pi/skills/verify/SKILL.md"), skill("HOST CATALOG", "HOST BODY"));
+  await file(join(host, ".pi/agent/skills/verify/SKILL.md"), skill("HOST CATALOG", "HOST BODY"));
   await file(join(checkout, "AGENTS.md"), "CHECKOUT RULE");
   await file(join(checkout, "src/AGENTS.md"), "NESTED RULE");
   await file(join(checkout, "src/value"), "old\n");

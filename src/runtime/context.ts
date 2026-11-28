@@ -37,7 +37,7 @@ export function checkedToolEnvironment(env: ExecutionEnv, root: string): Executi
   return new Proxy(env, {
     get(target, key) {
       if (key === "openBinaryReader") return async (name: string, options: { noFollow?: boolean } | undefined, ctx: Context) =>
-        target.openBinaryReader(await checkedPath(target, root, name, ctx), options, ctx);
+        target.openBinaryReader(await checkedPath(target, root, name, ctx), { ...options, noFollow: true }, ctx);
       if (key === "readTextFile") return async (name: string, ctx: Context) =>
         target.readTextFile(await checkedPath(target, root, name, ctx), ctx);
       if (key === "writeFile") return async (name: string, bytes: string | Uint8Array, ctx: Context) =>
@@ -54,6 +54,7 @@ export async function discoverContext(env: ExecutionEnv, context: Context) {
   const instructions: string[] = [];
   const diagnostics: string[] = [];
   let entries = 0;
+  let manifests = 0;
   let bytesRead = 0;
   async function list(dir: string) {
     const reader = getOrThrow(await env.openDirReader(await checkedPath(env, root, dir, context), context));
@@ -75,11 +76,26 @@ export async function discoverContext(env: ExecutionEnv, context: Context) {
     try {
       const { size } = getOrThrow(await reader.info(context));
       if (!metadataOnly && size > maxFileBytes) throw new Error("Instruction file exceeds 32 KiB");
-      const length = Math.min(size, maxFileBytes);
-      bytesRead += length;
-      if (bytesRead > maxContextBytes) throw new Error("Checkout instructions and skill metadata exceed 256 KiB");
-      const bytes = getOrThrow(await reader.read(0, length, context));
-      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      async function chunk(offset: number, length: number) {
+        bytesRead += length;
+        if (bytesRead > maxContextBytes) throw new Error("Checkout instructions and skill metadata exceed 256 KiB");
+        return getOrThrow(await reader.read(offset, length, context));
+      }
+      if (!metadataOnly) return new TextDecoder("utf-8", { fatal: true }).decode(await chunk(0, size));
+
+      // Fetch just the manifest header. The read tool fetches the selected body in the task environment.
+      const decoder = new TextDecoder();
+      let header = "";
+      const limit = Math.min(size, maxFileBytes);
+      for (let offset = 0; offset < limit; offset += 512) {
+        header += decoder.decode(await chunk(offset, Math.min(512, limit - offset)), { stream: true });
+        if (!header.startsWith("---")) break;
+        const end = /\r?\n---[ \t]*(?:\r?\n|$)/.exec(header);
+        if (end && (end[0].endsWith("\n") || offset + 512 >= size)) {
+          return header.slice(0, end.index + end[0].length);
+        }
+      }
+      return "";
     } finally { await reader.close(context); }
   }
 
@@ -112,6 +128,7 @@ export async function discoverContext(env: ExecutionEnv, context: Context) {
       const candidates = manifest ? [manifest] : children.filter((item) => current === dir && item.kind === "file" && !item.name.startsWith(".") && item.name.endsWith(".md"));
       for (const entry of candidates) {
         const filePath = path.join(current, entry.name);
+        if (++manifests > 512) throw new Error("Checkout has more than 512 skill manifests");
         const content = await read(filePath, true);
         try {
           const { frontmatter } = parseFrontmatter(content);
