@@ -4,10 +4,12 @@ import type { Models } from "@earendil-works/pi-ai/models";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { createRegistry, defineExtension, Harness, ROOT_CONVERSATION_ID, section, wrapTool } from "@earendil-works/pi-durable";
 import type { Conversation, HarnessSettings, ModelRef, Report, Storage, ToolRegistration, UsageState } from "@earendil-works/pi-durable";
+import { getOrThrow } from "@earendil-works/pi-durable/env";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 
-import { checkedToolEnvironment, discoverContext } from "./context.ts";
+import { captureResources, checkedToolEnvironment } from "./context.ts";
+import { CheckoutResourcesDoc, checkoutResourceView } from "./resource-snapshot.ts";
 
 export const DEFAULT_MODEL: ModelRef = { provider: "minimax", modelId: "MiniMax-M3" };
 
@@ -61,16 +63,10 @@ export interface CodingSessionOptions {
   onReport?: (report: Report) => void;
 }
 
-export async function openCodingSession(
-  options: CodingSessionOptions, context: Context = BACKGROUND_CONTEXT,
-): Promise<{ harness: Harness; root: Conversation }> {
-  const models = options.models ?? configuredModels();
-  const repository = await discoverContext(options.env, context);
-  const env = checkedToolEnvironment(options.env, repository.root);
-  const registry = createRegistry();
-  registry.install(CodingTools);
+function installCheckoutTools(
+  registry: ReturnType<typeof createRegistry>, repository: ReturnType<typeof checkoutResourceView>, boundary?: MutationBoundary,
+) {
   let fence: Error | undefined;
-  const boundary = options.mutations;
   async function checkpoint(action: () => Promise<void>) {
     try { await action(); }
     catch (cause) {
@@ -84,6 +80,7 @@ export async function openCodingSession(
     sections: [
       section("repository", () => [
         `The task checkout is ${repository.root}. Follow scoped instructions for the files you change. Deeper instructions take precedence.`,
+        "Use read for this task’s saved instructions and skills. Shell commands and file edits use the current checkout.",
         repository.instructions,
       ].join("\n\n")),
       section("skills", () => repository.skills || undefined),
@@ -94,6 +91,7 @@ export async function openCodingSession(
       async execute(args, api, ctx) {
         if (fence) throw fence;
         const name = base.name;
+        if (name === "read") return base.execute(args, { ...api, env: repository.readEnv }, ctx);
         if (!boundary || (name !== "write" && name !== "edit" && name !== "bash")) {
           return base.execute(args, api, ctx);
         }
@@ -115,6 +113,16 @@ export async function openCodingSession(
       },
     }))),
   }));
+}
+
+export async function openCodingSession(
+  options: CodingSessionOptions, context: Context = BACKGROUND_CONTEXT,
+): Promise<{ harness: Harness; root: Conversation }> {
+  const models = options.models ?? configuredModels();
+  const checkout = getOrThrow(await options.env.canonicalPath(options.env.cwd, context));
+  const env = checkedToolEnvironment(options.env, checkout);
+  const registry = createRegistry();
+  registry.install(CodingTools);
   const harness = await Harness.open(options.storage, {
     models, registry, env: () => env, settings: { ...options.settings, toolExecution: "sequential" }, onReport: options.onReport,
   }, context);
@@ -128,7 +136,20 @@ export async function openCodingSession(
     if (!(await models.getAvailable(selected.provider)).some((m) => m.id === selected.modelId)) {
       throw new Error(`Model unavailable: ${selected.provider}/${selected.modelId}`);
     }
-    const root = existing ?? await harness.root(context, { agent: { model: selected } });
+    // Pi opens with dispatch paused. Install the saved resource view before the caller can submit or resume.
+    const saved = existing && await harness.snapshot(CheckoutResourcesDoc, existing.id, context);
+    const resources = saved ?? await captureResources(options.env, checkout, context);
+    if (existing && !saved) {
+      resources.diagnostics.push("This task predates resource pinning. Its saved instructions and skills come from the checkout at its first reopen after the upgrade.");
+      await existing.commit(async (tx) => {
+        Object.assign(await tx.doc(CheckoutResourcesDoc, existing.id), resources);
+      }, context);
+    }
+    installCheckoutTools(registry, checkoutResourceView(resources, checkout, env), options.mutations);
+    const root = existing ?? await harness.root(context, {
+      agent: { model: selected },
+      init: async (tx, id) => { Object.assign(await tx.doc(CheckoutResourcesDoc, id), resources); },
+    });
     return { harness, root };
   } catch (error) {
     await harness.close(BACKGROUND_CONTEXT);

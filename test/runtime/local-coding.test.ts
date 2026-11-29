@@ -1,15 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { contentText, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { MemoryStorage, UsageDoc } from "@earendil-works/pi-durable";
+import { createRegistry, Harness, MemoryStorage, UsageDoc } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { CheckoutResourcesDoc } from "../../src/runtime/resource-snapshot.ts";
 import { configuredModels, DEFAULT_MODEL, listModels, modelUsage, openCodingSession } from "../../src/runtime/session.ts";
 import type { MutationCall, MutationOutcome } from "../../src/runtime/session.ts";
 import { localWorkspace } from "../../src/workspaces/local.ts";
@@ -109,6 +111,137 @@ it("uses checkout rules and skills for a real edit, tests and Git diff, and reta
   expect(await listModels(models)).toMatchObject([{ ...model, isDefault: false }]);
 });
 
+async function writeResources(version: "v1" | "v2") {
+  const skillDir = join(checkout, ".pi/skills/verify");
+  const manifest = skill(`description-${version}`, `body-${version}. Read guide.txt alongside this file.`);
+  await file(join(checkout, "AGENTS.md"), `instruction-${version}`);
+  await file(join(skillDir, "SKILL.md"), manifest);
+  await file(join(skillDir, "guide.txt"), `companion-${version}`);
+  return manifest;
+}
+
+async function readTaskResources(
+  { root }: Awaited<ReturnType<typeof openCodingSession>>, faux: ReturnType<typeof script>["faux"], ...otherPaths: string[]
+) {
+  let prompt = "";
+  let advertisedSkill = "";
+  let results: string[] = [];
+  faux.setResponses([
+    ({ messages }) => {
+      prompt = getCurrentSystemPrompt(messages);
+      advertisedSkill = prompt.match(/<location>([^<]+)<\/location>/)?.[1] ?? "";
+      return advertisedSkill ? tool("read", { path: advertisedSkill }) : fauxAssistantMessage("No skill advertised.");
+    },
+    () => tool("read", { path: join(dirname(advertisedSkill), "guide.txt") }),
+    ...otherPaths.map((path) => tool("read", { path })),
+    ({ messages }) => {
+      results = messages.flatMap((msg) =>
+        msg.role === "toolResult" && msg.toolName === "read" && !msg.isError ? [contentText(msg.content)] : []);
+      return fauxAssistantMessage("Finished reading.");
+    },
+  ]);
+  const input = await root.submit({ type: "input", content: "Read the verify skill and its guide." }, ctx);
+  expect((await input.wait(ctx)).status).toBe("done");
+  expect(advertisedSkill).not.toBe("");
+  return { prompt, advertisedSkill, results };
+}
+
+it("keeps the original resources and uncommitted code when a persisted session resumes", async () => {
+  const originalManifest = await writeResources("v1");
+  const codePath = join(checkout, "src/value.ts");
+  await file(codePath, "export const value = 1;\n");
+  execFileSync("git", ["init", "-q", checkout]);
+  execFileSync("git", ["-C", checkout, "add", "src/value.ts"]);
+
+  const { faux, models, model } = script();
+  const storePath = join(host, "resources.sqlite");
+  const open = async () => openCodingSession({
+    storage: await openNodeSqliteStorage(storePath), env: await localWorkspace(checkout), models, model,
+  });
+  const first = await open();
+  close.push(() => first.harness.close(ctx));
+  let initialPrompt = "";
+  faux.setResponses([
+    ({ messages }) => {
+      initialPrompt = getCurrentSystemPrompt(messages);
+      return tool("edit", { path: "src/value.ts", edits: [{ oldText: "value = 1", newText: "value = 2" }] });
+    },
+    fauxAssistantMessage("Edited the source file."),
+  ]);
+  const edit = await first.root.submit({ type: "input", content: "Change the value to two." }, ctx);
+  expect((await edit.wait(ctx)).status).toBe("done");
+  expect(initialPrompt).toContain("instruction-v1");
+  expect(initialPrompt).toContain("description-v1");
+  expect(await readFile(codePath, "utf8")).toBe("export const value = 2;\n");
+
+  const editedManifest = await writeResources("v2");
+  await close.pop()!();
+  const resumed = await open();
+  close.push(() => resumed.harness.close(ctx));
+  expect(resumed.root.id).toBe(first.root.id);
+  const { prompt, results } = await readTaskResources(resumed, faux, "src/value.ts");
+  expect(await readFile(join(checkout, "AGENTS.md"), "utf8")).toBe("instruction-v2");
+  expect(await readFile(join(checkout, ".pi/skills/verify/SKILL.md"), "utf8")).toBe(editedManifest);
+  expect(await readFile(join(checkout, ".pi/skills/verify/guide.txt"), "utf8")).toBe("companion-v2");
+  expect(await readFile(codePath, "utf8")).toBe("export const value = 2;\n");
+  expect(execFileSync("git", ["-C", checkout, "diff", "--name-only", "--", "src/value.ts"], { encoding: "utf8" }).trim())
+    .toBe("src/value.ts");
+  expect.soft(new Set(prompt.match(/(?:instruction|description)-v[12]/g)), "first resumed system prompt")
+    .toEqual(new Set(["instruction-v1", "description-v1"]));
+  expect(results).toEqual([originalManifest, "companion-v1", "export const value = 2;\n"]);
+});
+
+it("gives a new task the updated resources while an older task retains its own version after checkout relocation", async () => {
+  const { faux, models, model } = script();
+  const open = async (task: string) => {
+    const session = await openCodingSession({
+      storage: await openNodeSqliteStorage(join(host, task + ".sqlite")), env: await localWorkspace(checkout), models, model,
+    });
+    close.push(() => session.harness.close(ctx));
+    return session;
+  };
+  const original = await writeResources("v1");
+  await open("first");
+  await close.pop()!();
+
+  const updated = await writeResources("v2");
+  const second = await readTaskResources(await open("second"), faux);
+  expect(second.prompt).toContain("instruction-v2");
+  expect(second.prompt).toContain("description-v2");
+  expect(second.results).toEqual([updated, "companion-v2"]);
+  await close.pop()!();
+
+  const moved = join(host, "moved");
+  await rename(checkout, moved);
+  checkout = moved;
+  await rm(join(checkout, ".pi/skills"), { recursive: true });
+  const first = await readTaskResources(await open("first"), faux);
+  expect(first.advertisedSkill).toBe(join(checkout, ".pi/skills/verify/SKILL.md"));
+  expect(first.prompt).toContain("instruction-v1");
+  expect(first.prompt).toContain("description-v1");
+  expect(first.results).toEqual([original, "companion-v1"]);
+});
+
+it("adopts a baseline once when reopening a conversation created before resource pinning", async () => {
+  const { faux, models, model } = script();
+  const storePath = join(host, "legacy.sqlite");
+  const legacy = await Harness.open(await openNodeSqliteStorage(storePath), { registry: createRegistry(), models }, ctx);
+  await legacy.root(ctx, { agent: { model } });
+  await legacy.close(ctx);
+
+  const open = async () => openCodingSession({ storage: await openNodeSqliteStorage(storePath), env: await localWorkspace(checkout), models });
+  const baseline = await writeResources("v1");
+  const migrated = await open();
+  await migrated.harness.close(ctx);
+  await writeResources("v2");
+  const resumed = await open();
+  close.push(() => resumed.harness.close(ctx));
+  const { prompt, results } = await readTaskResources(resumed, faux);
+  expect(prompt).toContain("predates resource pinning");
+  expect(prompt).toContain("description-v1");
+  expect(results).toEqual([baseline, "companion-v1"]);
+});
+
 it("checkpoints a failed shell command before the next call and fences the session on checkpoint failure", async () => {
   const { faux, models, model } = script();
   const events: string[] = [];
@@ -180,16 +313,56 @@ it("uses the default provider and model on first creation from the configured ca
   expect((await root.agent(ctx)).model).toEqual(DEFAULT_MODEL);
 });
 
-it("rejects oversized instructions and a skill manifest resolving outside the checkout", async () => {
+it("skips skill companions linked into excluded directories and saves other linked companions", async () => {
+  await writeResources("v1");
+  const skillDir = join(checkout, ".pi/skills/verify");
+  const gitFile = join(checkout, ".git/fixture.txt");
+  const dependencyDir = join(checkout, "vendor/node_modules/example");
+  const sharedGuide = join(checkout, "node_modules-notes/guide.txt");
+  await file(gitFile, "Git fixture");
+  await file(join(dependencyDir, "fixture.txt"), "Dependency fixture");
+  await file(sharedGuide, "Shared guide");
+  await symlink(gitFile, join(skillDir, "linked-file.txt"));
+  await symlink(dependencyDir, join(skillDir, "linked-directory"));
+  await symlink(sharedGuide, join(skillDir, "shared-guide.txt"));
+
   const { models, model } = script();
+  const { harness, root } = await openCodingSession({ storage: new MemoryStorage(), env: await localWorkspace(checkout), models, model });
+  close.push(() => harness.close(ctx));
+  const snapshot = await harness.snapshot(CheckoutResourcesDoc, root.id, ctx);
+  expect(snapshot?.files.map((file) => file.path).sort()).toEqual([
+    ".pi/skills/verify/SKILL.md", ".pi/skills/verify/guide.txt", ".pi/skills/verify/shared-guide.txt", "AGENTS.md",
+  ]);
+});
+
+it("rejects oversized and escaping resources before committing the conversation", async () => {
+  const { faux, models, model } = script();
   const env = await localWorkspace(checkout);
+  const open = async () => openCodingSession({ storage: await openNodeSqliteStorage(join(host, "retry.sqlite")), env, models, model });
   await file(join(checkout, "AGENTS.md"), "x".repeat(32769));
-  await expect(openCodingSession({ storage: new MemoryStorage(), env, models, model })).rejects.toThrow(/32 KiB/);
-  await file(join(checkout, "AGENTS.md"), "root rule");
-  await file(join(host, "outside-skill.md"), skill("EXTERNAL METADATA", "outside"));
-  await mkdir(join(checkout, ".agents/skills/verify"), { recursive: true });
-  await symlink(join(host, "outside-skill.md"), join(checkout, ".agents/skills/verify/SKILL.md"));
-  await expect(openCodingSession({ storage: new MemoryStorage(), env, models, model })).rejects.toThrow(/outside the task checkout/);
+  await expect(open()).rejects.toThrow(/32 KiB/);
+
+  const skillDir = join(checkout, ".pi/skills/verify");
+  await writeResources("v1");
+  const outside = join(host, "outside-skill.md");
+  await file(outside, skill("EXTERNAL METADATA", "outside"));
+  for (const name of ["SKILL.md", "guide.txt"]) {
+    const target = join(skillDir, name);
+    await rm(target);
+    await symlink(outside, target);
+    await expect(open()).rejects.toThrow(/outside the task checkout/);
+    await rm(target);
+    await writeResources("v1");
+  }
+  await truncate(join(skillDir, "guide.txt"), 4 * 1024 * 1024);
+  await expect(open()).rejects.toThrow(/4 MiB/);
+
+  const manifest = await writeResources("v2");
+  const session = await open();
+  close.push(() => session.harness.close(ctx));
+  const { prompt, results } = await readTaskResources(session, faux);
+  expect(prompt).not.toContain("predates resource pinning");
+  expect(results).toEqual([manifest, "companion-v2"]);
 });
 
 it.skipIf(!process.env.MINIMAX_API_KEY)("runs MiniMax M3 with a real coding-tool result and token usage", async () => {

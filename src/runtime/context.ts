@@ -1,15 +1,18 @@
 import { posix as path } from "node:path";
 
 import type { Context } from "@earendil-works/chord/context";
-import { formatSkillsForPrompt, parseFrontmatter } from "@earendil-works/pi-coding-agent";
-import type { Skill } from "@earendil-works/pi-coding-agent";
+import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { getOrThrow } from "@earendil-works/pi-durable/env";
 import type { ExecutionEnv, FileInfo } from "@earendil-works/pi-durable/env";
 
+import type { CheckoutResources } from "./resource-snapshot.ts";
+
+const maxSnapshotBytes = 4 * 1024 * 1024;
 const maxContextBytes = 256 * 1024;
 const maxFileBytes = 32 * 1024;
 const maxEntries = 100_000;
 const skillDirs = [".pi/skills", ".agents/skills"];
+const excludedEntries = new Set([".git", "node_modules"]);
 
 function checkInside(root: string, candidate: string) {
   if (candidate !== root && !candidate.startsWith(root + "/")) throw new Error("Path outside the task checkout");
@@ -48,16 +51,23 @@ export function checkedToolEnvironment(env: ExecutionEnv, root: string): Executi
   });
 }
 
-export async function discoverContext(env: ExecutionEnv, context: Context) {
-  const root = getOrThrow(await env.canonicalPath(env.cwd, context));
-  const skills = new Map<string, Skill>();
+export async function captureResources(env: ExecutionEnv, root: string, context: Context): Promise<CheckoutResources> {
+  const skills: CheckoutResources["skills"] = [];
+  const seenSkills = new Set<string>();
+  const files = new Map<string, Buffer>();
+  let snapshotBytes = 0;
   const instructions: string[] = [];
   const diagnostics: string[] = [];
   let entries = 0;
   let manifests = 0;
   let bytesRead = 0;
-  async function list(dir: string) {
-    const reader = getOrThrow(await env.openDirReader(await checkedPath(env, root, dir, context), context));
+  async function resourcePath(name: string) {
+    const canonical = await checkedPath(env, root, name, context);
+    const segments = path.relative(root, canonical).split("/");
+    return segments.some((segment) => excludedEntries.has(segment)) ? undefined : canonical;
+  }
+  async function list(canonical: string) {
+    const reader = getOrThrow(await env.openDirReader(canonical, context));
     const result: FileInfo[] = [];
     try {
       for (;;) {
@@ -70,25 +80,44 @@ export async function discoverContext(env: ExecutionEnv, context: Context) {
     } finally { await reader.close(context); }
     return result.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   }
-  async function read(name: string, metadataOnly = false) {
-    const canonical = await checkedPath(env, root, name, context);
+  async function captureFile(name: string, canonical: string, instruction = false) {
+    const relative = path.relative(root, name);
+    const saved = files.get(relative);
+    if (saved) return saved;
+    const reader = getOrThrow(await env.openBinaryReader(canonical, { noFollow: true }, context));
+    try {
+      const before = getOrThrow(await reader.info(context));
+      if (instruction) {
+        if (before.size > maxFileBytes) throw new Error("Instruction file exceeds 32 KiB");
+        countPromptBytes(before.size);
+      }
+      snapshotBytes += before.size + Buffer.byteLength(relative);
+      if (snapshotBytes > maxSnapshotBytes) throw new Error("Checkout resource snapshot exceeds 4 MiB");
+      const bytes = Buffer.from(getOrThrow(await reader.read(0, before.size, context)));
+      const after = getOrThrow(await reader.info(context));
+      if (bytes.length !== before.size || before.size !== after.size || before.mtimeMs !== after.mtimeMs) {
+        throw new Error(`Resource changed during capture: ${relative}`);
+      }
+      if (instruction) new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      files.set(relative, bytes);
+      return bytes;
+    } finally { await reader.close(context); }
+  }
+  function countPromptBytes(length: number) {
+    bytesRead += length;
+    if (bytesRead > maxContextBytes) throw new Error("Checkout instructions and skill metadata exceed 256 KiB");
+  }
+  async function readHeader(canonical: string) {
     const reader = getOrThrow(await env.openBinaryReader(canonical, { noFollow: true }, context));
     try {
       const { size } = getOrThrow(await reader.info(context));
-      if (!metadataOnly && size > maxFileBytes) throw new Error("Instruction file exceeds 32 KiB");
-      async function chunk(offset: number, length: number) {
-        bytesRead += length;
-        if (bytesRead > maxContextBytes) throw new Error("Checkout instructions and skill metadata exceed 256 KiB");
-        return getOrThrow(await reader.read(offset, length, context));
-      }
-      if (!metadataOnly) return new TextDecoder("utf-8", { fatal: true }).decode(await chunk(0, size));
-
-      // Fetch just the manifest header. The read tool fetches the selected body in the task environment.
       const decoder = new TextDecoder();
       let header = "";
       const limit = Math.min(size, maxFileBytes);
       for (let offset = 0; offset < limit; offset += 512) {
-        header += decoder.decode(await chunk(offset, Math.min(512, limit - offset)), { stream: true });
+        const length = Math.min(512, limit - offset);
+        countPromptBytes(length);
+        header += decoder.decode(getOrThrow(await reader.read(offset, length, context)), { stream: true });
         if (!header.startsWith("---")) break;
         const end = /\r?\n---[ \t]*(?:\r?\n|$)/.exec(header);
         if (end && (end[0].endsWith("\n") || offset + 512 >= size)) {
@@ -103,13 +132,19 @@ export async function discoverContext(env: ExecutionEnv, context: Context) {
   const pending = [root];
   while (pending.length) {
     const dir = pending.pop()!;
-    const children = await list(dir);
+    const canonical = await resourcePath(dir);
+    if (!canonical) continue;
+    const children = await list(canonical);
     if (children.some((item) => item.name === "AGENTS.md")) {
       const name = path.join(dir, "AGENTS.md");
-      instructions.push(`Rules for ${path.relative(root, dir) || "."} and its descendants (from ${path.relative(root, name)})\n${await read(name)}`);
+      const target = await resourcePath(name);
+      if (target) {
+        await captureFile(name, target, true);
+        instructions.push(path.relative(root, name));
+      }
     }
     for (const child of children.reverse()) {
-      if (child.kind === "directory" && child.name !== ".git" && child.name !== "node_modules") {
+      if (child.kind === "directory" && !excludedEntries.has(child.name)) {
         pending.push(path.join(dir, child.name));
       }
     }
@@ -123,13 +158,18 @@ export async function discoverContext(env: ExecutionEnv, context: Context) {
     const pendingSkills = [dir];
     while (pendingSkills.length) {
       const current = pendingSkills.pop()!;
-      const children = await list(current);
+      const canonical = await resourcePath(current);
+      if (!canonical) continue;
+      const children = await list(canonical);
       const manifest = children.find((item) => item.name === "SKILL.md");
-      const candidates = manifest ? [manifest] : children.filter((item) => current === dir && item.kind === "file" && !item.name.startsWith(".") && item.name.endsWith(".md"));
+      const manifestTarget = manifest && await resourcePath(path.join(current, manifest.name));
+      const candidates = manifest && manifestTarget ? [manifest] : children.filter((item) => current === dir && item.kind === "file" && !item.name.startsWith(".") && item.name.endsWith(".md"));
       for (const entry of candidates) {
         const filePath = path.join(current, entry.name);
+        const target = manifestTarget ?? await resourcePath(filePath);
+        if (!target) continue;
         if (++manifests > 512) throw new Error("Checkout has more than 512 skill manifests");
-        const content = await read(filePath, true);
+        const content = await readHeader(target);
         try {
           const { frontmatter } = parseFrontmatter(content);
           const { name, description } = frontmatter;
@@ -137,23 +177,51 @@ export async function discoverContext(env: ExecutionEnv, context: Context) {
           if (typeof name !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 64 ||
               typeof description !== "string" || !description.trim() || description.length > 1024 ||
               (hidden !== undefined && typeof hidden !== "boolean")) throw new Error();
-          if (skills.has(name)) continue;
-          skills.set(name, {
-            name, description, filePath, baseDir: current, disableModelInvocation: hidden === true,
-            sourceInfo: { path: filePath, source: "checkout", scope: "project", origin: "top-level" },
-          });
+          if (seenSkills.has(name)) continue;
+          seenSkills.add(name);
+          if (hidden) continue;
+          skills.push({ name, description, path: path.relative(root, filePath) });
         } catch {
           diagnostics.push(`Invalid skill metadata in ${path.relative(root, filePath)}`);
+          continue;
+        }
+        const manifest = new TextDecoder().decode(await captureFile(filePath, target));
+        if (!manifest.startsWith(content) || (!content.endsWith("\n") && content.length !== manifest.length)) {
+          throw new Error(`Skill metadata changed during capture: ${path.relative(root, filePath)}`);
         }
       }
-      if (!manifest) {
+      if (!manifestTarget) {
         for (const child of children.reverse()) {
-          if (child.kind === "directory" && !child.name.startsWith(".") && child.name !== "node_modules") {
+          if (child.kind === "directory" && !child.name.startsWith(".") && !excludedEntries.has(child.name)) {
             pendingSkills.push(path.join(current, child.name));
           }
         }
       }
     }
   }
-  return { root, instructions: instructions.join("\n\n"), skills: formatSkillsForPrompt([...skills.values()]), diagnostics };
+  // A companion can be referenced indirectly by another companion. Capture the selected directory as a unit.
+  const skillRoots = new Set(skills.map((skill) => path.dirname(skill.path)));
+  const visited = new Set<string>();
+  async function captureDirectory(dir: string, canonical: string, ancestors: Set<string>) {
+    if (visited.has(dir)) return;
+    if (ancestors.has(canonical)) throw new Error(`Cyclic directory link in skill: ${path.relative(root, dir)}`);
+    visited.add(dir);
+    ancestors.add(canonical);
+    for (const entry of await list(canonical)) {
+      if (excludedEntries.has(entry.name)) continue;
+      const name = path.join(dir, entry.name);
+      const target = await resourcePath(name);
+      if (!target) continue;
+      const kind = entry.kind === "symlink" ? getOrThrow(await env.fileInfo(target, context)).kind : entry.kind;
+      if (kind === "directory") await captureDirectory(name, target, ancestors);
+      else await captureFile(name, target);
+    }
+    ancestors.delete(canonical);
+  }
+  for (const relative of skillRoots) {
+    const dir = path.join(root, relative);
+    const canonical = await resourcePath(dir);
+    if (canonical) await captureDirectory(dir, canonical, new Set());
+  }
+  return { instructions, skills, diagnostics, files: Array.from(files, ([path, bytes]) => ({ path, base64: bytes.toString("base64") })) };
 }
