@@ -191,7 +191,7 @@ it("keeps the original resources and uncommitted code when a persisted session r
   expect(results).toEqual([originalManifest, "companion-v1", "export const value = 2;\n"]);
 });
 
-it("gives a new task the updated resources while an older task retains its own version after checkout relocation", async () => {
+it.each(["original", "relocated"])("keeps each task's resources when reopening the %s checkout", async (location) => {
   const { faux, models, model } = script();
   const open = async (task: string) => {
     const session = await openCodingSession({
@@ -208,18 +208,25 @@ it("gives a new task the updated resources while an older task retains its own v
   const second = await readTaskResources(await open("second"), faux);
   expect(second.prompt).toContain("instruction-v2");
   expect(second.prompt).toContain("description-v2");
+  expect(second.prompt).not.toMatch(/(?:instruction|description)-v1/);
   expect(second.results).toEqual([updated, "companion-v2"]);
   await close.pop()!();
 
-  const moved = join(host, "moved");
-  await rename(checkout, moved);
-  checkout = moved;
-  await rm(join(checkout, ".pi/skills"), { recursive: true });
+  if (location === "relocated") {
+    const moved = join(host, "moved");
+    await rename(checkout, moved);
+    checkout = moved;
+    await rm(join(checkout, ".pi/skills"), { recursive: true });
+  }
   const first = await readTaskResources(await open("first"), faux);
   expect(first.advertisedSkill).toBe(join(checkout, ".pi/skills/verify/SKILL.md"));
   expect(first.prompt).toContain("instruction-v1");
   expect(first.prompt).toContain("description-v1");
+  expect(first.prompt).not.toMatch(/(?:instruction|description)-v2/);
   expect(first.results).toEqual([original, "companion-v1"]);
+  if (location === "original") {
+    expect(await readFile(join(checkout, ".pi/skills/verify/guide.txt"), "utf8")).toBe("companion-v2");
+  }
 });
 
 it("adopts a baseline once when reopening a conversation created before resource pinning", async () => {
