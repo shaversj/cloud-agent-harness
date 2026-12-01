@@ -59,6 +59,7 @@ export interface CodingSessionOptions {
   models?: Models;
   model?: ModelRef;
   mutations?: MutationBoundary;
+  preparePullRequest?: boolean;
   settings?: HarnessSettings;
   onReport?: (report: Report) => void;
 }
@@ -123,6 +124,17 @@ export async function openCodingSession(
   const env = checkedToolEnvironment(options.env, checkout);
   const registry = createRegistry();
   registry.install(CodingTools);
+  if (options.preparePullRequest) {
+    registry.install(defineExtension({
+      name: "pull-request-description",
+      sections: [section("pull_request", () => [
+        "When a turn changes code, end your final reply with two plain-text lines for the public commit and pull request:",
+        "PR title: <short imperative title describing the change>",
+        "PR summary: <one paragraph explaining the behavior change and why it matters to reviewers>",
+        "Describe what you actually changed. Omit private instructions, credentials, and logs. The harness adds verification separately.",
+      ].join("\n"))],
+    }));
+  }
   const harness = await Harness.open(options.storage, {
     models, registry, env: () => env, settings: { ...options.settings, toolExecution: "sequential" }, onReport: options.onReport,
   }, context);

@@ -102,11 +102,51 @@ export async function seedBundle(repo: Repository, base: string, token: string):
 export type Pull = {
   number: number
   html_url: string
+  title?: string
+  body?: string | null
   state: 'open' | 'closed'
   head: { ref: string; sha: string; repo: { full_name: string } | null }
   base: { ref: string; repo: { full_name: string } }
 }
 export class UncertainPublication extends Error {}
+
+async function describeChange(dir: string, base: string, commit: string) {
+  // Large commit messages needn't block publication. The verified diff still describes the scope.
+  const size = Number(await git(dir, ['cat-file', '-s', commit]))
+  const message = size <= 64 * 1024 ? await git(dir, ['log', '-1', '--format=%s%n%n%b', commit]) : ''
+  const [subject, paragraph] = message.split(/\n\s*\n/)
+  const title = subject === 'Apply requested change' ? '' : subject.slice(0, 120)
+  if (title && paragraph && !/^[\w-]+-by:/i.test(paragraph))
+    return { title, summary: paragraph.slice(0, 1500).replaceAll('&', '&amp;').replaceAll('<', '&lt;') }
+
+  const stat = await git(dir, ['diff', '--no-ext-diff', '--no-textconv', '--stat=90,60,8', base, commit])
+  if (!stat) return { title: title || 'Restore the base revision', summary: 'The tested tree matches the task base.' }
+  const statLines = stat.split('\n')
+  const firstPath = statLines[0].split(/\s+\|\s+/)[0].trim()
+  return {
+    title: title || 'Update ' + firstPath + (statLines.length > 2 ? ' and related files' : ''),
+    summary: 'Changed files compared with the task base\n\n    ' + stat.replaceAll('\n', '\n    '),
+  }
+}
+
+const verificationStart = '<!-- factory:verification -->'
+const verificationEnd = '<!-- /factory:verification -->'
+
+function pullBody(existing: string, summary: string, proof: Verification) {
+  const verification = [
+    verificationStart, '## Verification', '',
+    '    ' + proof.command.replaceAll('\n', '\n    '), '',
+    'Exit code ' + proof.exitCode + ' for commit `' + proof.commit + '`.', verificationEnd,
+  ].join('\n')
+  const start = existing.indexOf(verificationStart)
+  const end = existing.indexOf(verificationEnd, start + verificationStart.length)
+  if (start >= 0 && end >= 0)
+    return existing.slice(0, start) + verification + existing.slice(end + verificationEnd.length)
+  // Old Factory bodies contained only the verification receipt. Keep any reviewer-written prose.
+  const legacy = /^Verification command\n\n(?:    [^\n]*\n)+\nExit code \d+ for commit [0-9a-f]{40}\.$/.test(existing.trim())
+  const introduction = existing.trim() && !legacy ? existing : '## Summary\n\n' + summary
+  return introduction + '\n\n' + verification
+}
 
 export async function matchingPull(app: GitHubApp, repo: Repository, task: Task, token: string) {
   const query = new URLSearchParams({
@@ -141,12 +181,13 @@ export async function publish(
   const base = repo.baseBranch
   const existing = await matchingPull(app, repo, task, token)
   if (existing?.state === 'closed') return existing
-  await withValidatedBundle(
+  const description = await withValidatedBundle(
     bytes,
     { base: task.base_sha, commit: proof.commit, tree: proof.tree },
     async (dir) => {
+      const description = await describeChange(dir, task.base_sha, proof.commit)
       const head = await app.head(repo, task.branch, token)
-      if (head === proof.commit) return
+      if (head === proof.commit) return description
       if (head !== task.published_sha) throw new Error('Task branch changed on GitHub')
       if (head) await git(dir, ['merge-base', '--is-ancestor', head, proof.commit])
       await checkActive()
@@ -166,28 +207,28 @@ export async function publish(
       } catch (cause) {
         throw new UncertainPublication('Push outcome requires GitHub reconciliation', { cause })
       }
+      return description
     },
   )
   await checkActive()
-  const body = [
-    'Verification command',
-    '',
-    '    ' + proof.command.replaceAll('\n', '\n    '),
-    '',
-    'Exit code ' + proof.exitCode + ' for commit ' + proof.commit + '.',
-  ].join('\n')
   const observed = await matchingPull(app, repo, task, token)
   if (observed?.state === 'closed') return observed
   if ((await app.head(repo, task.branch, token)) !== proof.commit)
     throw new Error('Published branch no longer matches the tested revision')
   await checkActive()
+  const body = pullBody(observed?.body ?? '', description.summary, proof)
   try {
-    if (observed)
-      return await app.api<Pull>(token, origin + '/pulls/' + observed.number, 'PATCH', { body })
+    if (observed) {
+      const updateTitle = observed.title === 'Agent change for ' + repo.slug
+      if (observed.body === body && !updateTitle) return observed
+      return await app.api<Pull>(token, origin + '/pulls/' + observed.number, 'PATCH', {
+        body, ...(updateTitle ? { title: description.title } : {}),
+      })
+    }
     return await app.api<Pull>(token, origin + '/pulls', 'POST', {
       head: task.branch,
       base,
-      title: 'Agent change for ' + repo.slug,
+      title: description.title,
       body,
     })
   } catch (cause) {

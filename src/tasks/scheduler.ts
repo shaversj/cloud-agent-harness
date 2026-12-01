@@ -13,7 +13,7 @@ import { openCodingSession } from '../runtime/session.ts'
 import { settleOperation } from '../store/catalog.ts'
 import type { Catalog, Operation, Phase, Task, Verification } from '../store/catalog.ts'
 import { PostgresStorage } from '../store/pi-postgres.ts'
-import { exportBundle, scrub, verify } from './verification.ts'
+import { exportBundle, publicCommitMessage, scrub, verify } from './verification.ts'
 import { entryText, savedTranscriptReader, transcript } from './transcript.ts'
 
 type CodingSession = Awaited<ReturnType<typeof openCodingSession>>
@@ -238,6 +238,7 @@ export class Scheduler {
         env: attached.env,
         models,
         model: { provider: task.model.slice(0, slash), modelId: task.model.slice(slash + 1) },
+        preparePullRequest: Boolean(this.services.publish),
         mutations: {
           before: async (call) => {
             await this.catalog.startOperation(task.id, task.generation, call.operationId, call.tool, {})
@@ -251,6 +252,7 @@ export class Scheduler {
       active.watch = await root.watch(ctx)
       active.watch.start(async () => {})
       let continuationAttempted = false
+      let commitMessage: string | undefined
       while (!active.stopping) {
         await this.admit(task, active)
         harness.resume()
@@ -286,7 +288,17 @@ export class Scheduler {
             [task.id, task.generation],
           ),
         )
-        if (reserved.rowCount) break
+        if (reserved.rowCount) {
+          if (this.services.publish && latest.answer) {
+            const answer = await store.entry(root.id, latest.answer, ctx)
+            const reply = answer?.entry.model?.findLast(message => message.role === 'assistant')
+            if (reply) {
+              const text = reply.content.filter(part => part.type === 'text').map(part => part.text).join('\n')
+              commitMessage = publicCommitMessage(text)
+            }
+          }
+          break
+        }
       }
       if (active.stopping) return
       const verificationKey = randomUUID()
@@ -295,6 +307,7 @@ export class Scheduler {
         attached.env,
         this.services.repository(task).verify,
         task.base_sha,
+        commitMessage,
       )
       await attached.save(verificationKey)
       await this.catalog.db.transaction((c) =>

@@ -6,7 +6,7 @@ import type { Repository } from '../github/app.ts'
 import { Conflict } from '../store/catalog.ts'
 import type { BoardRecord, Catalog, Phase, Task } from '../store/catalog.ts'
 import type { TranscriptEntry } from '../tasks/transcript.ts'
-import { scrub } from '../tasks/verification.ts'
+import { scrubPublicText } from '../tasks/verification.ts'
 import { serveWeb } from '../web/tasks.ts'
 import { authenticate, sameOriginWrite } from './auth.ts'
 import type { AppEnv, User } from './auth.ts'
@@ -73,9 +73,7 @@ async function jsonBody(c:Context<AppEnv>,fields:string[]):Promise<Record<string
 }
 
 function clean(value:string,limit:number) {
-  const redacted = scrub(value.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,'[redacted]')
-    .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi,'$1[redacted]@')
-    .replace(/("(?:[^"]*(?:password|token|secret|api[_-]?key)[^"]*)"\s*:\s*")[^"]*"/gi,'$1[redacted]"'))
+  const redacted = scrubPublicText(value)
   return redacted.length > limit ? redacted.slice(0,limit) + '\n[truncated]' : redacted
 }
 

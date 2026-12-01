@@ -12,6 +12,22 @@ export function scrub(text: string) {
     .replace(/(?:gh[pousr]_|github_pat_|sk-)[A-Za-z0-9_-]{8,}/g, '[redacted]')
     .replace(/(\b[\w]*(?:TOKEN|PASSWORD|SECRET|API_KEY)[\w]*\s*[=:]\s*)[^\s,]+/gi, '$1[redacted]')
 }
+
+export function scrubPublicText(text: string) {
+  return scrub(text
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[redacted]')
+    .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, '$1[redacted]@')
+    .replace(/("(?:[^"]*(?:password|token|secret|api[_-]?key)[^"]*)"\s*:\s*")[^"]*"/gi, '$1[redacted]"'))
+}
+
+export function publicCommitMessage(reply: string) {
+  const fields = /(?:^|\n)PR title: ([^\n]{1,120})\nPR summary: ([^\n]{1,1500})$/u.exec(reply.trimEnd().replaceAll('\r\n', '\n'))
+  if (!fields) return
+  const title = fields[1].trim(), summary = fields[2].trim()
+  const message = title + '\n\n' + summary
+  if (title && summary && !/[\u0000-\u001f]/u.test(title + summary) && scrubPublicText(message) === message) return message
+}
+
 export async function shell(env: ExecutionEnv, command: string | readonly string[], timeout = 120) {
   let output = ''
   const result = getOrThrow(
@@ -54,6 +70,7 @@ export async function verify(
   env: ExecutionEnv,
   command: string,
   base: string,
+  commitMessage?: string,
 ): Promise<{ proof: Verification; empty: boolean }> {
   if (!shaPattern.test(base)) throw new Error('Invalid base revision')
   await checked(env, ['git', '-c', 'core.hooksPath=/dev/null', 'add', '-A'])
@@ -71,7 +88,7 @@ export async function verify(
       'user.email=cloud-agent@localhost',
       'commit',
       '-qm',
-      'Apply requested change',
+      commitMessage ?? 'Apply requested change',
     ])
   else if (staged.exitCode !== 0) throw new Error('Cannot inspect staged changes')
   const commit = await checked(env, ['git', 'rev-parse', 'HEAD'])

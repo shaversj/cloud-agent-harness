@@ -4,6 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { withValidatedBundle } from '../../src/github/publish.ts'
+import { publicCommitMessage } from '../../src/tasks/verification.ts'
+
+it('omits private replies and credentials when selecting a public commit message', () => {
+  expect(publicCommitMessage('Private notes for the operator.')).toBeUndefined()
+  expect(publicCommitMessage('PR title: Configure service\nPR summary: Use API_KEY=fixture-private-value')).toBeUndefined()
+  expect(publicCommitMessage('PR title: Add setup\nPR summary: Document setup\nOperator notes follow.')).toBeUndefined()
+})
 
 it('imports only the expected commit and tree and rejects an inconsistent handoff',async()=>{
   const root=await mkdtemp(join(tmpdir(),'harness-bundle-'))
