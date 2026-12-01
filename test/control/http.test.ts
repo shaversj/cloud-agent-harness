@@ -79,3 +79,47 @@ it('denies other owners and revoked repositories on reads, controls and SSE; str
     }
   } finally { f.user.repositories = userRepos }
 })
+
+it('shares only factory items by repository, deduplicates backlog submissions and atomically dispatches one run', async () => {
+  const path = '/api/factory/items'
+  const data = {...prompt, title: 'Repair the greeting'}
+  const same = {'Idempotency-Key': randomUUID()}
+  const first = await post(path, data, same)
+  expect(first.status).toBe(201)
+  const {item} = await first.json()
+  expect(item).toMatchObject({stage:'Backlog', assignee:null, taskId:null})
+  expect((await (await post(path,data,same)).json()).item.id).toBe(item.id)
+  expect((await post(path,{...data,title:'Different'},same)).status).toBe(409)
+  expect((await post(path,{...data,repository:'example/private'})).status).toBe(403)
+  const board = async (peer = f.peer) => (await (await f.app.request(path,{headers:f.headers(peer)})).json()).items
+  expect(await board()).toContainEqual(expect.objectContaining({id:item.id, createdBy:f.user.name}))
+  const dispatch = path + '/' + item.id + '/dispatch'
+  const access = f.peer.repositories
+  try {
+    f.peer.repositories = []
+    expect(await board()).toEqual([])
+    expect((await post(dispatch,{},f.headers(f.peer))).status).toBe(404)
+  } finally { f.peer.repositories = access }
+  const [one, two] = await Promise.all([post(dispatch,{}), post(dispatch,{},f.headers(f.peer))])
+  expect([one.status,two.status]).toEqual([202,202])
+  const [a,b] = await Promise.all([one.json(),two.json()])
+  expect(a.item.assignee).toBe(b.item.assignee)
+  expect([a.item.taskId,b.item.taskId].filter(Boolean)).toHaveLength(1)
+  const id = a.item.taskId ?? b.item.taskId
+  const other = a.item.taskId ? f.peer : f.user
+  expect((await f.app.request('/api/tasks/'+id,{headers:f.headers(other)})).status).toBe(404)
+  expect((await f.catalog.inputs(id)).map(x=>x.body)).toEqual([data.instruction])
+  const count = await f.db.transaction(c=>c.query('SELECT id FROM app.tasks WHERE request_key=$1',['factory:'+item.id]))
+  expect(count.rowCount).toBe(1)
+  const base = f.options.base
+  try {
+    f.options.base = async () => {throw new Error('Git offline')}
+    expect((await post(dispatch,{},f.headers(other))).status).toBe(202)
+  } finally { f.options.base = base }
+  await f.db.transaction(c=>c.query(
+    "UPDATE app.tasks SET phase='waiting',pr_number=13,pr_url=$2,verification=$3,published_sha=$4 WHERE id=$1",
+    [id,'https://github.com/example/repo/pull/13',JSON.stringify({exitCode:0, output:'private transcript'}),'1'.repeat(40)]))
+  const updated = (await board(other)).find((row: {id: string})=>row.id === item.id)
+  expect(updated).toMatchObject({stage:'In review', taskId:null, verificationExitCode:0, prUrl:'https://github.com/example/repo/pull/13'})
+  expect(JSON.stringify(updated)).not.toContain('private transcript')
+})

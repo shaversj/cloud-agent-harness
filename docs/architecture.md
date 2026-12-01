@@ -4,11 +4,11 @@ One Node.js service owns a coding task from submission through pull request revi
 
 ```mermaid
 flowchart TB
-    Developer["Developer"] -->|Browser or REST client| Edge["Caddy · HTTPS"]
+    Developer["Developer"] -->|Browser · Pi TUI · REST client| Edge["Caddy · HTTPS"]
     GitHub["GitHub"] -->|Signed webhooks| Edge
     Edge --> App["Node.js control plane service<br/>Hono · scheduler · Pi libraries · Git publisher"]
     App -->|Git and App API| GitHub
-    App -->|Task state and Pi journal| DB[("PostgreSQL 19")]
+    App -->|Factory items, tasks and Pi journal| DB[("PostgreSQL 19")]
     App -->|Pi AI| Model["Model provider<br/>MiniMax M3 by default"]
     App -->|Lifecycle API| Lifecycle["OpenSandbox service"]
     Lifecycle -->|Create, snapshot, restore| Workspace["Task sandbox<br/>/workspace and .git"]
@@ -18,6 +18,8 @@ flowchart TB
 ## What runs where
 
 Docker Compose runs four long-lived services on one host. Caddy terminates TLS. The Node.js 24 service serves the UI, REST API, event streams and GitHub webhook through Hono. PostgreSQL 19 stores tasks, inputs, operation records and Pi’s conversation journal. The OpenSandbox lifecycle service owns the Docker socket and creates task sandboxes on demand. Model credentials and the GitHub App signing key stay in the Node.js service. [Compose configuration](../compose.yaml) · [Service entry point](../src/main.ts)
+
+**The factory coordinates shared work.** The browser board at `/factory` and the Pi TUI on a developer’s machine call the same Hono endpoints. A repository member can post an instruction to the backlog. Claiming the card queues one ordinary harness task, even when two developers claim it together. The board reads the task’s phase, verification result and PR link. Follow-ups from the claimant go to the existing Pi Durable conversation. [Factory API](api.md#factory-cards-and-task-ownership) · [Terminal client](../src/tui.ts)
 
 **Each task keeps the instructions and skills it starts with.** Before the first turn, the harness reads scoped `AGENTS.md` files and discovers skills in `.pi/skills` and `.agents/skills` through Pi’s `ExecutionEnv`. The Pi Coding Agent library parses the metadata and formats the skill list. The harness saves the instructions, advertised skill manifests and their companion files in the same Pi commit that creates the conversation. The capture covers files in each selected skill’s directory, up to 4 MiB of file contents and relative paths per task. It skips `.git` and `node_modules`, including files and directories reached through symlinks into them. [Resource capture](../src/runtime/context.ts)
 

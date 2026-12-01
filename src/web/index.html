@@ -10,9 +10,23 @@
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
-  <header class="bar"><div><a class="brand" href="/"><span class="mark" aria-hidden="true">›_</span>Cloud Agent</a><span class="rule" aria-hidden="true"></span><a href="/">Tasks</a></div></header>
+  <header class="bar"><div><a class="brand" href="/"><span class="mark" aria-hidden="true">›_</span>Cloud Agent</a><span class="rule" aria-hidden="true"></span><a href="/factory">Factory</a><a href="/">My tasks</a></div></header>
   <main id="main" tabindex="-1">
     <p class="notice" id="notice" role="status" aria-live="polite"></p>
+    <section id="factory" hidden aria-labelledby="factory-title">
+      <div class="factory-head">
+        <h1 id="factory-title">Factory</h1>
+        <button id="add-work" type="button" aria-expanded="false" aria-controls="work-form">New work item</button>
+      </div>
+      <form id="work-form" class="panel work-form" hidden>
+        <label for="work-repo">Repository</label><select id="work-repo" required></select>
+        <label for="work-title">Title</label><input id="work-title" required maxlength="160">
+        <label for="work-instruction">Instruction</label><textarea id="work-instruction" required maxlength="32768" rows="3"></textarea>
+        <p class="muted">Everyone with access to this repository can read and claim this item.</p>
+        <button type="submit">Add to backlog</button>
+      </form>
+      <div id="board"></div>
+    </section>
     <div id="home" hidden>
       <h1>Tasks</h1>
       <div class="columns">

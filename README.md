@@ -1,10 +1,11 @@
 # Cloud Agent Harness
 
-Cloud Agent Harness is a self-hosted coding agent that runs on a single Docker host. Choose a GitHub repository and describe a change through the web UI or REST API. The harness runs Pi Durable in a Node.js service, edits an isolated checkout, and runs the repository’s verification command before opening a pull request for human review.
+Cloud Agent Harness is a self-hosted coding agent that runs on a single Docker host. Choose a GitHub repository and describe a change through the browser, Pi terminal UI, or REST API. The harness runs Pi Durable in a Node.js service, edits an isolated checkout, and runs the repository’s verification command before opening a pull request for human review.
 
 ## Features
 
 - **Resume interrupted work.** PostgreSQL 19 preserves the conversation, and verified OpenSandbox snapshots restore the checkout, including uncommitted edits.
+- **Share a work board.** Add work to a repository backlog and claim a card to start the agent. Teammates can follow its progress, verification result and pull request.
 - **Run tasks in parallel.** Each task starts from a pinned commit in its own sandbox. You choose how many tasks can run at once.
 - **Use project instructions and skills.** The agent reads directory-specific `AGENTS.md` files and discovers skills in `.pi/skills/` and `.agents/skills/`.
 - **Steer a running task.** Reopen its URL to follow the transcript or send a new instruction. Work continues when you close the browser.
@@ -40,6 +41,20 @@ Start in the repository root on a Linux host with Node.js 24, Git, Make, Docker 
 - **Credentials.** Set `GITHUB_APP_ID`, `GITHUB_APP_KEY_PATH`, and `GITHUB_WEBHOOK_SECRET` in `.env`. The app runs as UID 1000 and needs read access to the signing key. Keep the key and private configuration outside version control. Use `CONTROLLER_ENV_FILE` for additional model providers.
 
 </details>
+
+## Use the factory
+
+Open **Factory** at `/factory` in the web UI. Select **New work item**, choose a repository, and enter a title and instruction. Anyone with access to that repository can read the card. **Claim and run** queues a task under your account using the configured default model.
+
+The card follows the task through verification and PR review. As the claimant, you can open the task, read the transcript, and send a follow-up to the same conversation. Use **My tasks** to find your runs, including tasks you started privately.
+
+To use the same board from a terminal, run the following from a harness checkout with Node.js 24 and dependencies installed (`npm ci`). Sign in with your harness account when prompted.
+
+```sh
+HARNESS_URL=https://agent.example.com npm run tui
+```
+
+The client defaults to `https://localhost`. If your service uses a private certificate authority, point `NODE_EXTRA_CA_CERTS` at its trusted PEM certificate. Use the arrow keys and Enter to select an item, Esc to go back, and Ctrl-C to exit. The service keeps running your task after you disconnect.
 
 ## Verify the installation
 

@@ -55,7 +55,7 @@
     <g data-node="developer">
       <rect x="28" y="166" width="164" height="110" rx="8" fill="#fff" stroke="#81948a" stroke-width="1.4"/>
       <text x="46" y="202" font-size="23" font-weight="650">Developer</text>
-      <text x="46" y="231" font-size="16" fill="#455950">Web UI or API</text>
+      <text x="46" y="231" font-size="16" fill="#455950">Web · Pi TUI · API</text>
       <text x="46" y="254" font-size="16" fill="#455950">Submit a task</text>
     </g>
 

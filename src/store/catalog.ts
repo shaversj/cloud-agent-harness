@@ -73,6 +73,58 @@ export function settleOperation(client: Client, id: string, key: string) {
     key,
   ])
 }
+export type BoardRecord = {
+  id: string
+  title: string
+  instruction: string
+  repository: string
+  created_by: string
+  task_id: string | null
+  owner_name: string | null
+  phase: Phase | null
+  pr_number: number | null
+  pr_url: string | null
+  published_sha: string | null
+  exit_code: number | null
+}
+
+async function insertTask(c: Client, data: Submission): Promise<Task> {
+  const signature = fingerprint(data.repo, data.model, data.prompt)
+  const id = randomUUID()
+  const row = await c.query<Task>(
+    `INSERT INTO app.tasks(id,owner_name,request_key,request_hash,repository,model,base_sha,branch,deadline,ttl_ms,ci_remaining)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,now()+$9 * interval '1 millisecond',$9,$10)
+    ON CONFLICT(owner_name,request_key) DO NOTHING RETURNING *`,
+    [
+      id,
+      data.owner,
+      data.key,
+      signature,
+      data.repo,
+      data.model,
+      data.base,
+      'agent/' + id,
+      data.ttlMs,
+      data.ciLimit,
+    ],
+  )
+  if (!row.rowCount) {
+    const existing = await c.query<Task & { request_hash: string }>(
+      'SELECT * FROM app.tasks WHERE owner_name=$1 AND request_key=$2',
+      [data.owner, data.key],
+    )
+    if (existing.rows[0]?.request_hash !== signature)
+      throw new Conflict('Idempotency key conflicts with an earlier task')
+    return existing.rows[0]
+  }
+  await c.query("INSERT INTO app.inputs(task_id,request_id,body,kind) VALUES($1,$2,$3,'initial')", [
+    id,
+    id,
+    data.prompt,
+  ])
+  return row.rows[0]
+}
+
 export class Catalog {
   readonly db: Database
   constructor(db: Database) {
@@ -99,43 +151,47 @@ export class Catalog {
     })
   }
   async create(data: Submission): Promise<Task> {
-    const signature = fingerprint(data.repo, data.model, data.prompt)
-    return this.db.transaction(async (c) => {
-      const id = randomUUID()
-      const row = await c.query<Task>(
-        `INSERT INTO app.tasks(id,owner_name,request_key,request_hash,repository,model,base_sha,branch,deadline,ttl_ms,ci_remaining)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,now()+$9 * interval '1 millisecond',$9,$10)
-        ON CONFLICT(owner_name,request_key) DO NOTHING RETURNING *`,
-        [
-          id,
-          data.owner,
-          data.key,
-          signature,
-          data.repo,
-          data.model,
-          data.base,
-          'agent/' + id,
-          data.ttlMs,
-          data.ciLimit,
-        ],
-      )
-      if (!row.rowCount) {
-        const existing = await c.query<Task & { request_hash: string }>(
-          'SELECT * FROM app.tasks WHERE owner_name=$1 AND request_key=$2',
-          [data.owner, data.key],
-        )
-        if (existing.rows[0]?.request_hash !== signature)
-          throw new Conflict('Idempotency key conflicts with an earlier task')
-        return existing.rows[0]
-      }
-      await c.query("INSERT INTO app.inputs(task_id,request_id,body,kind) VALUES($1,$2,$3,'initial')", [
-        id,
-        id,
-        data.prompt,
-      ])
-      return row.rows[0]
+    return this.db.transaction(c => insertTask(c, data))
+  }
+
+  async workItems(repositories: string[], id?: string) {
+    return this.db.transaction(async c => (await c.query<BoardRecord>(
+      `SELECT w.id, w.title, w.instruction, w.repository, w.created_by, w.task_id,
+              t.owner_name, t.phase, t.pr_number, t.pr_url, t.published_sha,
+              (t.verification->>'exitCode')::integer AS exit_code
+       FROM app.work_items w LEFT JOIN app.tasks t ON t.id=w.task_id
+       WHERE w.repository=ANY($1::text[]) AND ($2::uuid IS NULL OR w.id=$2)
+       ORDER BY w.created_at DESC, w.id`, [repositories, id ?? null],
+    )).rows)
+  }
+
+  async addWorkItem(owner: string, key: string, repo: string, title: string, instruction: string) {
+    return this.db.transaction(async c => {
+      const values = [randomUUID(), owner, key, repo, title, instruction]
+      const result = await c.query<{id: string}>(
+        `INSERT INTO app.work_items(id,created_by,request_key,repository,title,instruction)
+         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(created_by,request_key) DO NOTHING RETURNING id`, values)
+      if (result.rows[0]) return result.rows[0].id
+      const existing = (await c.query<{id: string}>(
+        `SELECT id FROM app.work_items WHERE created_by=$1 AND request_key=$2
+         AND repository=$3 AND title=$4 AND instruction=$5`, values.slice(1))).rows[0]
+      if (!existing) throw new Conflict('Idempotency key conflicts with an earlier work item')
+      return existing.id
     })
   }
+
+  async dispatchWorkItem(id: string, data: Omit<Submission, 'repo' | 'key' | 'prompt'>) {
+    await this.db.transaction(async c => {
+      // Claim and create its initial input in one transaction, even if two developers pick the same card.
+      const item = (await c.query<Pick<BoardRecord, 'repository' | 'instruction' | 'task_id'>>(
+        'SELECT repository,instruction,task_id FROM app.work_items WHERE id=$1 FOR UPDATE', [id])).rows[0]
+      if (!item) throw new Conflict('Work item is unavailable')
+      if (item.task_id) return
+      const task = await insertTask(c, {...data, repo: item.repository, key: 'factory:' + id, prompt: item.instruction})
+      await c.query('UPDATE app.work_items SET task_id=$2 WHERE id=$1', [id, task.id])
+    })
+  }
+
   async get(id: string) {
     return this.db.transaction(
       async (c) => (await c.query<Task>('SELECT * FROM app.tasks WHERE id=$1', [id])).rows[0],

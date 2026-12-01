@@ -87,7 +87,13 @@ for(const mode of ['local','native'] as const) {
         return {state:'open',number,html_url:'https://github.com/'+repo.slug+'/pull/'+number,head:{ref:task.branch,sha:proof.commit,repo:{full_name:repo.slug}},base:{ref:'main',repo:{full_name:repo.slug}}}
       }})
     try {
-      const ids=await Promise.all(['ALPHA','BETA'].map(prompt=>catalog.create({repo:repo.slug,owner,key:randomUUID(),base,model:'fixture/coding',prompt,ttlMs:180000,ciLimit:2})))
+      const settings={owner,base,model:'fixture/coding',ttlMs:180000,ciLimit:2}
+      const cardId=await catalog.addWorkItem('planner-'+owner,randomUUID(),repo.slug,'Update the answer','ALPHA')
+      await catalog.dispatchWorkItem(cardId,settings)
+      const [card]=await catalog.workItems([repo.slug],cardId)
+      if(!card.task_id)throw new Error('Expected a dispatched factory task')
+      const direct=await catalog.create({...settings,repo:repo.slug,key:randomUUID(),prompt:'BETA'})
+      const ids=[{id:card.task_id},direct]
       const wait=async(id:string,phase:string)=>{
         for(let n=0;n<5000;n++){
           await scheduler.tick()
@@ -105,6 +111,8 @@ for(const mode of ['local','native'] as const) {
       expect(receipts.get(first.id)).toEqual(['alpha'])
       expect(receipts.get(ids[1].id)).toEqual(['beta'])
       expect(first.checkpoint?.kind).toBe(mode)
+      const [review]=await catalog.workItems([repo.slug],cardId)
+      expect(review).toMatchObject({task_id:first.id,phase:'waiting',exit_code:0,pr_url:first.pr_url,published_sha:first.verification?.commit})
       const comment={action:'created',issue:{number:first.pr_number,pull_request:{}},sender:reviewer,
         comment:{id:63,user:reviewer,body:'SECOND change requested'}}
       await deliver('issue_comment',comment)
@@ -130,6 +138,7 @@ for(const mode of ['local','native'] as const) {
         await feedback.tick()
         await wait(t.id,'completed')
       }
+      expect((await catalog.workItems([repo.slug],cardId))[0].phase).toBe('completed')
       if(remote){
         const deadline=Date.now()+25000
         let outstanding=0

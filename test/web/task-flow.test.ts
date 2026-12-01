@@ -180,3 +180,25 @@ it('keeps a follow-up draft typed while the previous instruction is submitting',
     expect((await f.catalog.inputs(task.id)).map(message=>message.body)).toEqual(['Steer task','Check the result'])
   } finally { release.resolve(); await context.close() }
 },15_000)
+
+it('creates a backlog item from the board and opens its claimed task',async()=>{
+  const page = await browser.newPage({viewport:{width:390,height:844},httpCredentials:{username:f.user.name,password:f.user.password}})
+  try {
+    await page.goto(origin)
+    await page.getByRole('link',{name:'Factory',exact:true}).click()
+    await page.getByRole('button',{name:'New work item'}).click()
+    const title = 'Browser factory ' + f.user.name
+    await page.getByRole('textbox',{name:'Title',exact:true}).fill(title)
+    await page.getByRole('textbox',{name:'Instruction',exact:true}).fill('Update the browser fixture')
+    await page.getByRole('button',{name:'Add to backlog'}).click()
+    const card = page.locator('.work-card').filter({hasText:title})
+    await card.locator('summary').click()
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+    await card.getByRole('button',{name:'Claim and run'}).click()
+    await card.getByRole('link',{name:'Open task'}).click()
+    await page.waitForURL('**/tasks/*')
+    const id = new URL(page.url()).pathname.split('/')[2]
+    expect((await f.catalog.inputs(id))[0].body).toBe('Update the browser fixture')
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+  } finally { await page.close() }
+})

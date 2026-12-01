@@ -10,6 +10,9 @@ All `/api/*` calls use HTTP Basic authentication over TLS. A task is visible to 
 |---|---|---|
 | `GET /api/repositories` | — | `200 {repositories}` with each allowed `slug` and `baseBranch`. |
 | `GET /api/models` | — | `200 {models}` with `provider`, `modelId`, `name` and `isDefault`. |
+| `GET /api/factory/items` | — | `200 {items}` with shared cards for the caller’s allowed repositories, newest first. |
+| `POST /api/factory/items` | `repository`, single-line `title` (1–160 characters), `instruction`. Idempotency key required. | `201 {item}` with the backlog card. |
+| `POST /api/factory/items/{id}/dispatch` | Empty body or `{}`. | `202 {item}` with the claimant and current task phase. An already claimed card returns its existing assignment. |
 | `GET /api/tasks` | — | `200 {tasks}` with visible task summaries. |
 | `POST /api/tasks` | `repository`, `instruction`, optional `model`. Idempotency key required. | `202 {task, url}`. An identical retry returns the existing task. |
 | `GET /api/tasks/{id}` | Optional `before` query parameter. | `200 {task, entries, usage}`, with `before` when more history is available. |
@@ -19,6 +22,12 @@ All `/api/*` calls use HTTP Basic authentication over TLS. A task is visible to 
 | `POST /api/tasks/{id}/resume` | Empty body or `{}`, or both `operationId` and `disposition`. | `202 {taskId, action}` with `action` set to `resume`. |
 
 Task summaries expose the pinned `baseSha`, task `branch`, execution `generation`, `deadline` and remaining CI attempts (`ciRemaining`). A checkpoint exposes its `kind` and `digest`. Verification exposes `command`, `exitCode`, bounded `output`, tested `commit` and `tree`. Use `publishedSha` and `prUrl` to identify what reached GitHub. Checkpoint, verification and publication fields can be null.
+
+### Factory cards and task ownership
+
+A card shares its title, original instruction, repository, submitter (`createdBy`), claimant (`assignee`), board stage and underlying task `phase`. Verification exit code, published SHA and PR URL appear when available. Only the claimant gets a non-null `taskId` and access to the task’s transcript and controls. Direct task submissions stay in the owner’s task list.
+
+Creating a card uses the submitting user’s idempotency key. Claiming uses the card ID itself. The first successful claim pins the base commit and queues one task with the default model. Concurrent claims and retries return that same assignment.
 
 ### Retries and errors
 

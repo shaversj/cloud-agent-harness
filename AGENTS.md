@@ -6,7 +6,7 @@ The harness takes a repository and an instruction, edits an isolated checkout an
 
 ## Getting Started
 
-**If the web service is already configured**, run `make up` from the repository root. When it finishes, open the configured HTTPS address and sign in. The default is `https://localhost` on the Docker host.
+**If the web service is already configured**, run `make up` from the repository root. When it finishes, open the configured HTTPS address and sign in. The default is `https://localhost` on the Docker host. For the shared board, open **Factory** or run `HARNESS_URL=https://YOUR_HOST npm run tui` from a checkout with dependencies installed.
 
 ### Set up the web service for the first time
 
@@ -29,7 +29,7 @@ npm run local -- run /absolute/path/to/trusted-repository "Add a test for an emp
 | Path | What lives here |
 |---|---|
 | `src/main.ts`, `src/local.ts` | Cloud service and trusted local CLI entry points |
-| `src/http/`, `src/web/` | Task API, authentication, event streams and browser UI |
+| `src/http/`, `src/web/`, `src/tui.ts` | Factory and task APIs, authentication, browser UI and Pi terminal client |
 | `src/runtime/`, `src/workspaces/` | Pi sessions, repository instructions, checkout access and checkpoint recovery |
 | `src/tasks/`, `src/github/` | Scheduling, verification, Git publication and PR feedback |
 | `src/store/` | Task catalog, Pi storage adapter and SQL migrations |
@@ -54,6 +54,7 @@ For any test that uses the database, point `DATABASE_URL` at a **disposable Post
 | Sandbox connections or snapshots (requires Docker) | `npm run test:opensandbox` |
 | GitHub publishing, webhooks or PR feedback | `npm run test:github` |
 | Browser UI (requires Chrome or Chromium) | `npm run test:web` |
+| Pi terminal client | `npm run test:tui` |
 
 For Compose recovery and live provider tests, see the [installation checks](README.md#verify-the-installation).
 

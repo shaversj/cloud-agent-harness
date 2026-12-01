@@ -6,3 +6,13 @@ form{display:grid;gap:7px}label{font-weight:620;font-size:14px}input,select,text
 .title{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin:12px 0 4px}.title h1{margin:0;overflow-wrap:anywhere}.phase{border-radius:4px;padding:3px 8px;background:var(--wash);color:var(--accent);font-size:13px;font-weight:660}.metadata{margin-bottom:26px}.back{font-size:14px}.activity section+section,.controls{margin-top:26px}.controls{border-top:1px solid var(--edge)}.controls button{margin:3px 0}.kind{font-weight:700;color:var(--accent)}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;margin:5px 0}dl{margin:0;font-size:13px}dt{color:var(--muted);margin-top:10px}dd{margin:1px 0 0;overflow-wrap:anywhere}#pr{display:inline-block;margin-top:14px}.reason,.notice{color:var(--warn);background:var(--notice);padding:10px 14px;border-radius:5px;overflow-wrap:anywhere;white-space:pre-wrap}.skip{position:absolute;left:10px;top:-100px;background:var(--sheet);padding:8px}.skip:focus{top:10px}:focus-visible{outline:3px solid #548ed9;outline-offset:2px}
 @media(max-width:730px){.columns{grid-template-columns:minmax(0,1fr)}#home .panel{grid-row:1}.panel{padding:16px}main{padding-top:22px}.metadata{gap:5px 10px}.bar>div{height:52px}}
 @media(prefers-color-scheme:dark){:root{--bg:#111b17;--sheet:#17241f;--ink:#e3ede5;--muted:#adbbb2;--edge:#3a4e43;--accent:#9ed6b8;--on-accent:#14271d;--wash:#2b4436;--warn:#eed19d;--notice:#3e3524}}
+
+.factory-head{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:24px}
+.factory-head h1{margin:0}.work-form{max-width:620px;margin-bottom:26px}.work-form input{background:var(--sheet);border:1px solid var(--edge);border-radius:5px;padding:9px 10px}.work-form .muted{margin:0 0 6px}
+#board{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px;align-items:start}
+@media(max-width:980px){#board{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:660px){#board{grid-template-columns:minmax(0,1fr)}}
+.lane{border-top:2px solid var(--edge);padding-top:12px;min-width:0}.lane h2{display:flex;align-items:baseline;gap:8px}
+.count{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}.work-card{border:1px solid var(--edge);border-radius:6px;background:var(--sheet);padding:12px;margin-bottom:10px;overflow-wrap:anywhere}
+.work-card summary{cursor:pointer;font-weight:650}.card-repo{display:block;margin-top:4px;color:var(--muted);font-size:13px;font-weight:450}
+.work-card .instruction{white-space:pre-wrap}.work-card a{display:block;margin-top:5px}

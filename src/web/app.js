@@ -240,4 +240,119 @@ async function detail() {
   })
 }
 
-;(taskId ? detail() : home()).catch(report)
+async function factory() {
+  show('factory',true)
+  document.title = 'Factory · Cloud Agent'
+  const toggle = el('add-work')
+  toggle.disabled = true
+  const form = el('work-form')
+  const repos = await api('/api/repositories')
+  for (const {slug} of repos.repositories) el('work-repo').add(new Option(slug,slug))
+  toggle.disabled = !repos.repositories.length
+  toggle.onclick = () => {
+    form.hidden = !form.hidden
+    toggle.setAttribute('aria-expanded', String(!form.hidden))
+    if (!form.hidden) el('work-title').focus()
+  }
+  let last
+  let revision = 0
+  async function refresh() {
+    const version = ++revision
+    let response
+    try { response = await api('/api/factory/items') } catch (error) {
+      if (version !== revision) return
+      if (error.status === 401 || error.status === 403) {
+        last = undefined
+        el('board').replaceChildren()
+      }
+      throw error
+    }
+    const {items} = response
+    const serialized = JSON.stringify(items)
+    if (version !== revision || serialized === last) return
+    last = serialized
+    const board = el('board')
+    const open = new Set([...board.querySelectorAll('details[open]')].map(card => card.id))
+    const focused = document.activeElement?.id
+    const lanes = [
+      ['Backlog',['Backlog']], ['In progress',['Queued','In progress']],
+      ['In review',['In review']], ['Needs attention',['Needs attention']], ['Closed',['Done','Cancelled']],
+    ]
+    const sections = []
+    for (const [label, stages] of lanes) {
+      const cards = items.filter(item => stages.includes(item.stage))
+      const lane = element('section','','lane')
+      const heading = element('h2',label)
+      heading.append(element('span',String(cards.length),'count'))
+      lane.append(heading)
+      if (!cards.length) lane.append(element('p','No items','muted'))
+      for (const item of cards) {
+        const card = element('details','','work-card')
+        card.id = 'item-' + item.id
+        card.open = open.has(card.id)
+        const title = element('summary',item.title)
+        title.id = 'title-' + item.id
+        title.append(element('span', [item.repository, item.phase, item.assignee].filter(Boolean).join(' · '), 'card-repo'))
+        card.append(title,element('p',item.instruction,'instruction'))
+        card.append(element('p','Submitted by ' + item.createdBy,'muted'))
+        if (item.verificationExitCode !== null) card.append(element('p',item.verificationExitCode === 0 ? 'Verification passed' : 'Verification failed','muted'))
+        if (item.prUrl) {
+          const pr = element('a','Open pull request ↗')
+          pr.href = item.prUrl
+          card.append(pr)
+        }
+        if (item.taskId) {
+          const task = element('a','Open task')
+          task.href = '/tasks/' + encodeURIComponent(item.taskId)
+          card.append(task)
+        }
+        if (!item.phase) {
+          const claim = element('button','Claim and run')
+          claim.id = 'claim-' + item.id
+          claim.onclick = async () => {
+            claim.disabled = true
+            try {
+              const {item: claimed} = await api('/api/factory/items/' + item.id + '/dispatch',{})
+              announce(claimed.taskId ? 'Task queued.' : 'Claimed by ' + claimed.assignee + '.')
+              await refresh()
+            } catch (error) { await report(error) }
+            finally { claim.disabled = false }
+          }
+          card.append(claim)
+        }
+        lane.append(card)
+      }
+      sections.push(lane)
+    }
+    board.replaceChildren(...sections)
+    if (focused && focused.startsWith('title-')) el(focused)?.focus({preventScroll:true})
+  }
+  guard(form, async () => {
+    await api('/api/factory/items',{
+      title:el('work-title').value, repository:el('work-repo').value, instruction:el('work-instruction').value,
+    },true)
+    form.reset()
+    form.hidden = true
+    toggle.setAttribute('aria-expanded','false')
+    toggle.focus()
+    announce('Added to backlog.')
+    await refresh()
+  })
+  let pollError = ''
+  async function poll() {
+    if (!document.hidden) {
+      try {
+        await refresh()
+        if (pollError && el('notice').textContent === pollError) announce('')
+        pollError = ''
+      } catch (error) {
+        pollError = error.message
+        announce(pollError)
+      }
+    }
+    setTimeout(poll,5000)
+  }
+  await poll()
+}
+
+;(location.pathname === '/factory' ? factory() : taskId ? detail() : home()).catch(report)

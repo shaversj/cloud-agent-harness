@@ -4,7 +4,7 @@ import { HTTPException } from 'hono/http-exception'
 import { shaPattern } from '../github/app.ts'
 import type { Repository } from '../github/app.ts'
 import { Conflict } from '../store/catalog.ts'
-import type { Catalog, Task } from '../store/catalog.ts'
+import type { BoardRecord, Catalog, Phase, Task } from '../store/catalog.ts'
 import { scrub } from '../tasks/verification.ts'
 import { serveWeb } from '../web/tasks.ts'
 import { authenticate, sameOriginWrite } from './auth.ts'
@@ -14,7 +14,7 @@ import { taskEvents } from './events.ts'
 export type ModelChoice = { provider:string; modelId:string; name:string; isDefault:boolean }
 export type TaskDetails = { entries:{id:number; kind:string; text:string}[]; before?:number; usage:unknown }
 export type AppOptions = {
-  catalog:Pick<Catalog,'create'|'findSubmission'|'get'|'list'|'control'|'enqueue'>
+  catalog:Pick<Catalog,'create'|'findSubmission'|'get'|'list'|'control'|'enqueue'|'addWorkItem'|'workItems'|'dispatchWorkItem'>
   users:User[]
   repositories:Repository[]
   models:()=>Promise<ModelChoice[]>
@@ -93,6 +93,24 @@ function summary(t:Task) {
   }
 }
 
+const stages: Record<Phase, string> = {
+  queued: 'Queued', preparing: 'In progress', running: 'In progress', publishing: 'In progress',
+  cancelling: 'In progress', waiting: 'In review', attention: 'Needs attention',
+  completed: 'Done', cancelled: 'Cancelled',
+}
+
+function factoryItem(row: BoardRecord, user: User) {
+  const pr = 'https://github.com/' + row.repository + '/pull/' + row.pr_number
+  return {
+    id: row.id, repository: row.repository, title: clean(row.title, 160), instruction: clean(row.instruction, 32768),
+    createdBy: row.created_by, assignee: row.owner_name, phase: row.phase,
+    stage: row.phase ? stages[row.phase] : 'Backlog',
+    taskId: row.owner_name === user.name ? row.task_id : null, verificationExitCode: row.exit_code,
+    prUrl: row.pr_number && row.pr_url === pr ? pr : null, publishedSha: row.published_sha,
+  }
+}
+export type FactoryItem = ReturnType<typeof factoryItem>
+
 function safeUsage(raw:unknown) {
   if (!Array.isArray(raw)) return []
   return raw.slice(0,32).flatMap((item:unknown) => {
@@ -136,6 +154,50 @@ export function createApp(options:AppOptions) {
     return {task:summary(task), entries:page.map(({id,kind,text})=>({id,kind:clean(kind,128),text:clean(text,4096)})),
       before:page.length < entries.length ? page[0].id : details.before, usage:safeUsage(details.usage)}
   }
+
+  function boardRepos(user: User) {
+    return options.repositories.filter(r => user.repositories.includes(r.slug))
+  }
+
+  async function boardRecord(id: string, user: User) {
+    if (!uuid.test(id)) invalid('Invalid work item ID')
+    const [item] = await catalog.workItems(boardRepos(user).map(r => r.slug), id)
+    if (!item) throw new HTTPException(404, {message: 'Work item not found'})
+    return item
+  }
+
+  app.get('/api/factory/items', async c => {
+    const user = c.get('user')
+    const rows = await catalog.workItems(boardRepos(user).map(r => r.slug))
+    return c.json({items: rows.map(row => factoryItem(row, user))})
+  })
+  app.post('/api/factory/items', async c => {
+    const user = c.get('user')
+    const requestKey = key(c)
+    const body = await jsonBody(c, ['title','instruction','repository'])
+    if (typeof body.title !== 'string' || !body.title.trim() || body.title.length > 160 || /[\x00-\x1f\x7f]/.test(body.title))
+      invalid('Provide a single-line title of 1 to 160 characters')
+    const repo = boardRepos(user).find(r => r.slug === body.repository)
+    if (!repo) throw new HTTPException(403, {message: 'Repository unavailable'})
+    const id = await catalog.addWorkItem(user.name, requestKey, repo.slug, body.title.trim(), instruction(body.instruction))
+    return c.json({item: factoryItem(await boardRecord(id, user), user)}, 201)
+  })
+  app.post('/api/factory/items/:id/dispatch', async c => {
+    const user = c.get('user')
+    const item = await boardRecord(c.req.param('id'), user)
+    await jsonBody(c, [])
+    if (!item.task_id) {
+      const repo = boardRepos(user).find(r => r.slug === item.repository)!
+      const model = (await options.models()).find(m => m.isDefault)
+      if (!model) throw new HTTPException(503, {message: 'Default model unavailable'})
+      const base = await options.base(repo)
+      if (!shaPattern.test(base)) throw new HTTPException(502, {message: 'Could not resolve the repository base'})
+      await catalog.dispatchWorkItem(item.id, {
+        owner: user.name, model: model.provider + '/' + model.modelId, base, ttlMs: options.ttlMs, ciLimit: options.ciLimit,
+      })
+    }
+    return c.json({item: factoryItem(await boardRecord(item.id, user), user)}, 202)
+  })
 
   app.get('/api/repositories', c=>c.json({repositories:options.repositories.filter(r=>c.get('user').repositories.includes(r.slug))
     .map(({slug,baseBranch})=>({slug,baseBranch}))}))

@@ -19,7 +19,9 @@
     "test:minimax": "vitest run test/runtime -t \"MiniMax\"",
     "test:compose": "RUN_COMPOSE_TEST=1 vitest run --no-file-parallelism test/integration/compose.test.ts",
     "test:opensandbox": "sh test/workspaces/run-docker.sh",
-    "test:github:live": "RUN_LIVE_GITHUB=1 vitest run test/github/live.test.ts"
+    "test:github:live": "RUN_LIVE_GITHUB=1 vitest run test/github/live.test.ts",
+    "tui": "node src/tui.ts",
+    "test:tui": "vitest run --no-file-parallelism test/tui"
   },
   "dependencies": {
     "@alibaba-group/opensandbox": "1.2.1",
@@ -28,6 +30,7 @@
     "@earendil-works/pi-coding-agent": "1.7.0",
     "@earendil-works/pi-durable": "1.7.0",
     "@earendil-works/pi-env": "1.7.0",
+    "@earendil-works/pi-tui": "1.7.0",
     "@hono/node-server": "2.1.11",
     "hono": "4.13.23",
     "pg": "8.23.1",
