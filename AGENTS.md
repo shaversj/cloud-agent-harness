@@ -39,7 +39,7 @@ npm run local -- run /absolute/path/to/trusted-repository "Add a test for an emp
 
 ## Testing
 
-Run `npm run typecheck` after changing TypeScript.
+Run `npm run typecheck` after changing TypeScript. The browser tests build the assistant-ui panel automatically. Use `npm run build:web` to refresh it for a local Node server.
 
 - **Run the default suite** with `npm test`. If `MINIMAX_API_KEY` is set, this includes a live MiniMax call.
 - **Test one area** with the matching command below.

@@ -21,7 +21,11 @@
     "test:opensandbox": "sh test/workspaces/run-docker.sh",
     "test:github:live": "RUN_LIVE_GITHUB=1 vitest run test/github/live.test.ts",
     "tui": "node src/tui.ts",
-    "test:tui": "vitest run --no-file-parallelism test/tui"
+    "test:tui": "vitest run --no-file-parallelism test/tui",
+    "build:web": "vite build --config src/web/vite.config.ts",
+    "pretest:web": "npm run build:web",
+    "pretest": "npm run build:web",
+    "prestart": "test -s dist/web/conversation.js || npm run build:web"
   },
   "dependencies": {
     "@alibaba-group/opensandbox": "1.2.1",
@@ -37,11 +41,18 @@
     "ws": "8.23.1"
   },
   "devDependencies": {
+    "@assistant-ui/react": "0.15.38",
+    "@assistant-ui/react-markdown": "0.14.26",
     "@types/node": "24.19.4",
     "@types/pg": "8.23.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
     "@types/ws": "8.18.2",
     "playwright-core": "1.65.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "typescript": "7.0.2",
+    "vite": "8.4.0",
     "vitest": "5.1.2"
   }
 }

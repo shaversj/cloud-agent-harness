@@ -22,6 +22,7 @@ export type Verification = {
   tree: string
 }
 export type Task = {
+  work_title?: string | null
   id: string
   owner_name: string
   repository: string
@@ -194,7 +195,10 @@ export class Catalog {
 
   async get(id: string) {
     return this.db.transaction(
-      async (c) => (await c.query<Task>('SELECT * FROM app.tasks WHERE id=$1', [id])).rows[0],
+      async (c) => (await c.query<Task>(
+        'SELECT t.*, w.title AS work_title FROM app.tasks t LEFT JOIN app.work_items w ON w.task_id=t.id WHERE t.id=$1',
+        [id],
+      )).rows[0],
     )
   }
   async list(owner?: string) {

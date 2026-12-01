@@ -16,3 +16,53 @@ form{display:grid;gap:7px}label{font-weight:620;font-size:14px}input,select,text
 .count{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}.work-card{border:1px solid var(--edge);border-radius:6px;background:var(--sheet);padding:12px;margin-bottom:10px;overflow-wrap:anywhere}
 .work-card summary{cursor:pointer;font-weight:650}.card-repo{display:block;margin-top:4px;color:var(--muted);font-size:13px;font-weight:450}
 .work-card .instruction{white-space:pre-wrap}.work-card a{display:block;margin-top:5px}
+
+#detail{max-width:850px;margin-inline:auto}
+.task-nav,.thread-heading,.run-outcome{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.task-nav{margin-bottom:20px}
+#connection{color:var(--muted);font-size:13px}
+.run-header,.thread-panel{background:var(--sheet);border:1px solid var(--edge);border-radius:12px}
+.run-header{padding:clamp(18px,3vw,30px)}
+#repo-label{margin:0;color:var(--muted);font-family:ui-monospace,monospace;font-size:13px;overflow-wrap:anywhere}
+#repo-label:empty,.run-outcome:has(> [hidden] + [hidden]){display:none}
+#detail .title{margin:6px 0 0;align-items:baseline}
+#detail h1{font-size:clamp(26px,3.1vw,38px)}
+.phase[data-phase="attention"],.tool-failed,#verification[data-result="failed"] strong{color:var(--warn);background:var(--notice)}
+.run-outcome{margin-top:15px}
+#check-status{color:var(--accent);font-size:15px}
+#tested-commit{color:var(--muted);font:12px ui-monospace,monospace;margin-left:12px}
+#pr{margin:0;text-decoration:none;background:var(--accent);color:var(--on-accent);padding:8px 14px;border-radius:6px;font-weight:650;font-size:14px}
+#pr:hover{text-decoration:underline}
+#controls{margin-block:12px}
+#run-details{border-top:1px solid var(--edge);margin-top:18px;padding-top:12px}
+#detail summary{cursor:pointer;overflow-wrap:anywhere}
+#run-details>summary{font-size:14px;color:var(--muted)}
+#facts{display:grid;grid-template-columns:minmax(100px,1fr) minmax(0,3fr);gap:6px 12px;margin:14px 0}
+#facts dt,#facts dd{margin:0}
+#check-output,.tool-step pre,.session-event pre{max-height:20rem;overflow:auto}
+#cancel{margin-top:12px}
+.thread-panel{margin-top:20px;padding:clamp(16px,3vw,30px)}
+.thread-heading h2{margin:0;font-size:22px}
+.thread-heading{margin-bottom:14px}
+#older{font-size:12px;padding:5px 9px}
+.turn,.session-event{padding:16px 0;border-top:1px solid var(--edge);overflow-wrap:anywhere}
+.speaker{font-size:13px;font-weight:700;color:var(--accent);margin-bottom:6px}
+.user-turn .speaker{color:var(--muted)}
+.instruction-text{white-space:pre-wrap}
+.reply{line-height:1.6}
+.reply :first-child{margin-top:0}
+.reply :last-child{margin-bottom:0}
+.reply p,.reply ul,.reply ol{margin-block:8px}
+.reply h1,.reply h2,.reply h3,#detail .reply h1{font-size:1.05rem;letter-spacing:normal;margin:14px 0 6px}
+.reply code,.tool-step code{font: .88em ui-monospace,monospace}
+.reply pre,.tool-step pre,.session-event pre,#check-output{background:var(--bg);border-radius:5px;padding:9px 12px}
+.reply table{display:block;overflow:auto}
+.tool-group,.session-event{color:var(--muted);font-size:13px}
+.tool-group{margin-bottom:10px}
+.tool-group>summary{font-weight:600}
+.tool-group>summary span{margin-left:4px;font-variant-numeric:tabular-nums}
+.tool-step{border-left:2px solid var(--edge);padding-left:10px;margin:8px 0 0 4px}
+.tool-failed{margin-left:8px}
+.thread-composer{border-top:1px solid var(--edge);padding-top:14px;margin-top:4px}
+.thread-composer textarea{min-height:66px;margin:0}
+@media(max-width:600px){.task-nav{margin-bottom:12px}.thread-panel{margin-top:12px}#detail .title{gap:6px 10px}#tested-commit{display:block;margin:3px 0 0}}

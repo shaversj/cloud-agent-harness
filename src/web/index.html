@@ -47,30 +47,31 @@
       </div>
     </div>
     <article id="detail" hidden>
-      <a href="/" class="back">← All tasks</a>
-      <div class="title"><h1 id="repo-name">Task</h1><span id="phase" class="phase"></span></div>
-      <div class="metadata"><span class="mono" id="task-id"></span><span id="model-name"></span><span id="connection" class="muted"></span></div>
-      <p id="reason" class="reason" hidden></p>
-      <div class="columns">
-        <div class="activity">
-          <section aria-labelledby="activity-title"><h2 id="activity-title">Activity</h2><button id="older" class="quiet" hidden>Load earlier activity</button><ol id="entries" class="rows"></ol><p id="no-activity" class="muted" hidden>No activity recorded yet.</p></section>
-          <section id="steer-panel" aria-labelledby="steer-title" hidden><h2 id="steer-title">Steer task</h2><form id="steer"><label for="message">Follow-up instruction</label><textarea id="message" rows="3" required maxlength="32768"></textarea><button type="submit">Send instruction</button></form></section>
+      <div class="task-nav"><a href="/" class="back">← My tasks</a><span id="connection"></span></div>
+      <div class="run-header">
+        <p id="repo-label"></p>
+        <div class="title"><h1 id="repo-name">Task</h1><span id="phase" class="phase"></span></div>
+        <div class="run-outcome">
+          <div id="verification" hidden><strong id="check-status"></strong><span id="tested-commit"></span></div>
+          <a id="pr" target="_blank" rel="noopener noreferrer" hidden>Review pull request ↗</a>
         </div>
-        <aside class="panel">
-          <h2>Run details</h2>
+        <p id="reason" class="reason" hidden></p>
+        <div id="controls" hidden>
+          <form id="resume" hidden>
+            <div id="resolve" hidden><label for="disposition">What happened to the pending operation?</label><textarea id="disposition" rows="3" maxlength="32768"></textarea></div>
+            <button type="submit">Resume task</button>
+          </form>
+        </div>
+        <details id="run-details"><summary>Run details</summary>
           <dl id="facts"></dl>
-          <div id="verification" hidden><h3>Verification</h3><p id="check-status"></p><pre id="check-command"></pre><pre id="check-output"></pre></div>
-          <a id="pr" target="_blank" rel="noopener noreferrer" hidden>Open pull request ↗</a>
-          <div id="controls" class="controls" hidden>
-            <h3>Task controls</h3>
-            <form id="resume" hidden>
-              <div id="resolve" hidden><label for="disposition">What happened to the pending operation?</label><textarea id="disposition" rows="3" maxlength="32768"></textarea></div>
-              <button type="submit">Resume task</button>
-            </form>
-            <button type="button" class="quiet" id="cancel" hidden>Cancel task</button>
-          </div>
-        </aside>
+          <div id="check-detail" hidden><h3>Verification output</h3><pre id="check-command"></pre><pre id="check-output"></pre></div>
+          <button type="button" class="quiet" id="cancel" hidden>Cancel task</button>
+        </details>
       </div>
+      <section class="thread-panel" aria-labelledby="thread-title">
+        <div class="thread-heading"><h2 id="thread-title">Conversation</h2><button id="older" class="quiet" hidden>Load earlier activity</button></div>
+        <div id="conversation"></div>
+      </section>
     </article>
   </main>
 </body>

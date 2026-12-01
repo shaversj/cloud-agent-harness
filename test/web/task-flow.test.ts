@@ -55,6 +55,9 @@ it.each([{width:1280,height:850},{width:390,height:844}])('submits, reopens, pag
     const detailUrl = page.url()
     const id = new URL(detailUrl).pathname.split('/')[2]
     await page.getByText('Live updates',{exact:true}).waitFor()
+    expect(await page.getByText('<em>File contents</em>',{exact:false}).isVisible()).toBe(false)
+    await page.locator('.tool-group > summary').click()
+    await page.locator('.tool-step > summary').click()
     await page.getByText('<em>File contents</em>',{exact:false}).waitFor()
     expect(await page.locator('#entries em').count()).toBe(0)
     expect(await page.locator('#entries').innerText()).not.toContain('fixture-secret')
@@ -69,13 +72,15 @@ it.each([{width:1280,height:850},{width:390,height:844}])('submits, reopens, pag
     await tabTo(page,'a[href="/tasks/'+id+'"]')
     await page.keyboard.press('Enter')
     await page.waitForURL(detailUrl)
+    await page.locator('.tool-group > summary').click()
+    await page.locator('.tool-step > summary').click()
     await page.getByText('Most recent result',{exact:true}).waitFor()
     expect(await page.getByText('Reading project files',{exact:true}).count()).toBe(0)
     await page.getByText('Live updates',{exact:true}).waitFor()
     await tabTo(page,'#older')
     await page.keyboard.press('Enter')
     await page.getByText('First instruction',{exact:true}).waitFor()
-    expect(await page.locator('#entries li').count()).toBe(3)
+    expect(await page.locator('#entries .user-turn').count()).toBe(1)
     await tabTo(page,'#message')
     await page.keyboard.type('Keep the test deterministic')
     await page.keyboard.press('Tab')
@@ -88,6 +93,7 @@ it.each([{width:1280,height:850},{width:390,height:844}])('submits, reopens, pag
     await f.catalog.startOperation(id,1,'edit-file','edit',{})
     await f.catalog.change(id,1,['preparing'],'attention','Last write result unavailable','edit-file')
     await page.getByText('Last write result unavailable',{exact:true}).waitFor()
+    await page.locator('#run-details > summary').click()
     expect(await page.locator('#facts').innerText()).toContain('fixture-checkpoint')
     const stale = await context.newPage()
     await stale.goto(detailUrl)
@@ -107,7 +113,7 @@ it.each([{width:1280,height:850},{width:390,height:844}])('submits, reopens, pag
       await page.getByText('Resume requested.',{exact:true}).waitFor()
     } finally { release() }
     await stale.getByText(/Showing current task state/).waitFor()
-    expect(await stale.locator('#phase').innerText()).toBe('queued')
+    expect(await stale.locator('#phase').innerText()).toBe('Queued')
     expect((await f.catalog.inputs(id)).map(x=>x.body)).not.toContain('Second observation')
     await page.getByRole('button',{name:'Cancel task'}).click()
     await page.getByText('Cancellation requested.',{exact:true}).waitFor()
@@ -140,7 +146,7 @@ it('keeps paged history and fills a skipped live window while an earlier page is
     await page.getByText('Activity 8',{exact:true}).waitFor({timeout:8_000})
     release.resolve()
     await page.getByText('Activity 1',{exact:true}).waitFor({timeout:4_000})
-    expect(await page.locator('#entries pre').allTextContents()).toEqual([1,2,3,4,5,6,7,8].map(n=>entry(n).text))
+    expect(await page.locator('#entries .reply p').allTextContents()).toEqual([1,2,3,4,5,6,7,8].map(n=>entry(n).text))
     let disconnect = true
     f.options.details = async (current,before) => {
       if (disconnect && current.id === task.id) {
@@ -151,7 +157,7 @@ it('keeps paged history and fills a skipped live window while an earlier page is
     }
     await page.getByText('Reconnecting…',{exact:true}).waitFor({timeout:8_000})
     await page.getByText('Activity 1',{exact:true}).waitFor({state:'detached',timeout:8_000})
-    expect(await page.locator('#entries pre').allTextContents()).toEqual(['Activity 7','Activity 8'])
+    expect(await page.locator('#entries .reply p').allTextContents()).toEqual(['Activity 7','Activity 8'])
   } finally { release.resolve(); f.options.details=details; await context.close() }
 },20_000)
 
@@ -200,5 +206,61 @@ it('creates a backlog item from the board and opens its claimed task',async()=>{
     const id = new URL(page.url()).pathname.split('/')[2]
     expect((await f.catalog.inputs(id))[0].body).toBe('Update the browser fixture')
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+  } finally { await page.close() }
+})
+
+it('pairs concurrent tool results by ID after paging and keeps the reply outside collapsed activity', async () => {
+  const page = await browser.newPage({httpCredentials:{username:f.user.name,password:f.user.password}})
+  try {
+    const task = await f.catalog.create({owner:f.user.name,key:crypto.randomUUID(),repo:'example/repo',base:'1'.repeat(40),
+      model:'minimax/MiniMax-M3',prompt:'Inspect files',ttlMs:60_000,ciLimit:2})
+    f.entries.splice(0,Infinity,
+      {id:1,kind:'pi.assistant',text:'Checking two files',toolCalls:[{id:'a',name:'read'},{id:'b',name:'read'}]},
+      {id:2,kind:'pi.tool-result',text:'Missing file B',toolResult:{id:'b',name:'read',failed:true}},
+      {id:3,kind:'pi.tool-result',text:'Content of A',toolResult:{id:'a',name:'read',failed:false}},
+      {id:4,kind:'pi.assistant',text:'The **first** file exists.'},
+    )
+    await page.goto(origin+'/tasks/'+task.id)
+    await page.locator('.reply strong').getByText('first',{exact:true}).waitFor()
+    await page.getByText('Live updates',{exact:true}).waitFor()
+    await page.getByRole('button',{name:'Load earlier activity'}).click()
+    await page.getByRole('button',{name:'Load earlier activity'}).waitFor({state:'hidden'})
+    expect(await page.locator('.tool-group[open]').count()).toBe(0)
+    await page.locator('.tool-group > summary').click()
+    const steps = page.locator('.tool-step')
+    expect(await steps.count()).toBe(2)
+    await steps.nth(0).locator('summary').click()
+    expect(await steps.nth(0).innerText()).toContain('Content of A')
+    await steps.nth(1).locator('summary').click()
+    expect(await steps.nth(1).innerText()).toContain('Failed')
+    expect(await steps.nth(1).innerText()).toContain('Missing file B')
+  } finally { await page.close() }
+})
+
+it('restores a failed follow-up draft and retries it with the original idempotency key', async () => {
+  const page = await browser.newPage({httpCredentials:{username:f.user.name,password:f.user.password}})
+  try {
+    const task = await f.catalog.create({owner:f.user.name,key:crypto.randomUUID(),repo:'example/repo',base:'1'.repeat(40),
+      model:'minimax/MiniMax-M3',prompt:'Retry fixture',ttlMs:60_000,ciLimit:2})
+    const keys: string[] = []
+    await page.route('**/messages', async route => {
+      keys.push(route.request().headers()['idempotency-key'])
+      if (keys.length === 1) {
+        await route.fulfill({status:503,json:{error:'Try again'}})
+      } else await route.continue()
+    })
+    await page.goto(origin+'/tasks/'+task.id)
+    const draft = page.getByLabel('Follow-up instruction')
+    await draft.fill('Check the edge case')
+    const send = page.getByRole('button',{name:'Send instruction'})
+    await send.click()
+    await page.getByText('Try again',{exact:true}).waitFor()
+    expect(await draft.inputValue()).toBe('Check the edge case')
+    await send.click()
+    await page.getByText('Instruction queued.',{exact:true}).waitFor()
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).toBeTruthy()
+    expect(keys[0]).toBe(keys[1])
+    expect((await f.catalog.inputs(task.id)).map(input=>input.body)).toEqual(['Retry fixture','Check the edge case'])
   } finally { await page.close() }
 })

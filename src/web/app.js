@@ -10,6 +10,8 @@ let updates = Promise.resolve()
 let before
 let revision = 0
 let source
+let drawConversation
+let canSteer = false
 
 function announce(message) { el('notice').textContent = message }
 function show(id,value) { el(id).hidden = !value }
@@ -98,14 +100,8 @@ async function home() {
 
 function renderEntries(entries) {
   for (const entry of entries) activity.set(entry.id,entry)
-  const rows = [...activity.values()].sort((a,b)=>a.id-b.id).map(item=>{
-    const row = element('li','')
-    row.append(element('span',item.kind,'kind'),element('pre',item.text))
-    return row
-  })
-  el('entries').replaceChildren(...rows)
+  drawConversation({entries:[...activity.values()].sort((a,b)=>a.id-b.id), canSend:canSteer, send:sendInstruction})
   show('older',before !== undefined && before !== null)
-  show('no-activity',!rows.length)
 }
 
 function updateActivity(data,fresh) {
@@ -141,20 +137,25 @@ function updateActivity(data,fresh) {
 
 function render(data,fresh = false) {
   const {task,usage} = data
+  canSteer = ['queued','preparing','running','publishing','waiting'].includes(task.phase) ||
+    (task.phase === 'attention' && !task.operationId && task.verification && task.verification.exitCode !== 0)
   updateActivity(data,fresh)
-  document.title = task.repository + ' · Cloud Agent'
-  el('repo-name').textContent = task.repository
-  el('task-id').textContent = task.id
-  el('phase').textContent = task.phase
-  el('model-name').textContent = task.model
-  const reason = task.reason || (task.phase === 'waiting' ? 'Waiting for pull request feedback.' : '')
-  el('reason').textContent = reason
-  show('reason',Boolean(reason))
+  const title = task.title || task.repository
+  document.title = title + ' · Cloud Agent'
+  el('repo-name').textContent = title
+  el('repo-label').textContent = task.title ? task.repository : ''
+  const labels = {waiting:task.prUrl ? 'Ready for review' : 'Waiting', attention:'Needs attention'}
+  el('phase').textContent = labels[task.phase] || task.phase[0].toUpperCase() + task.phase.slice(1)
+  el('phase').dataset.phase = task.phase
+  el('reason').textContent = task.reason || ''
+  show('reason',Boolean(task.reason))
   const facts = el('facts')
   facts.replaceChildren()
   function fact(label,value) {
     if (value !== undefined && value !== null) facts.append(element('dt',label),element('dd',String(value)))
   }
+  fact('Task ID',task.id)
+  fact('Model',task.model)
   fact('Branch',task.branch)
   fact('Base revision',task.baseSha)
   fact('Checkpoint',task.checkpoint ? task.checkpoint.kind + ' · ' + task.checkpoint.digest : 'No saved checkpoint')
@@ -164,32 +165,50 @@ function render(data,fresh = false) {
     fact('Cost · ' + use.model, use.costUsd === null ? 'Price unavailable' : new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumFractionDigits:6}).format(use.costUsd))
   }
   show('verification',Boolean(task.verification))
+  show('check-detail',Boolean(task.verification))
   if (task.verification) {
     const proof = task.verification
-    el('check-status').textContent = (proof.exitCode === 0 ? 'Passed' : 'Failed') + ' · exit ' + proof.exitCode
+    el('check-status').textContent = proof.exitCode === 0 ? 'Verification passed' : 'Verification failed'
+    el('verification').dataset.result = proof.exitCode === 0 ? 'passed' : 'failed'
+    el('tested-commit').textContent = proof.commit ? (proof.commit === task.publishedSha ? 'Tested and published ' : 'Tested ') + proof.commit.slice(0,7) : ''
     el('check-command').textContent = proof.command
     el('check-output').textContent = proof.output
-    fact('Verified commit',proof.commit)
+    fact('Verification exit code',proof.exitCode)
+    fact('Tested commit',proof.commit)
   }
   show('pr',Boolean(task.prUrl))
-  if (task.prUrl) el('pr').href = task.prUrl
+  fact('Published commit',task.publishedSha)
+  if (task.prUrl) {
+    el('pr').href = task.prUrl
+    el('pr').textContent = 'Review PR #' + task.prUrl.split('/').pop() + ' ↗'
+  }
   else el('pr').removeAttribute('href')
   const canResume = ['attention','cancelled'].includes(task.phase)
   const canCancel = !['completed','cancelled','cancelling'].includes(task.phase)
-  const canSteer = ['queued','preparing','running','publishing','waiting'].includes(task.phase) ||
-    (task.phase === 'attention' && !task.operationId && task.verification && task.verification.exitCode !== 0)
   if (operation !== task.operationId) el('disposition').value = ''
   operation = task.operationId
-  show('steer-panel',canSteer)
-  show('controls',canResume || canCancel)
+  show('controls',canResume)
   show('resume',canResume)
   show('cancel',canCancel)
   show('resolve',canResume && Boolean(operation))
   el('disposition').required = canResume && Boolean(operation)
 }
 
+async function sendInstruction(instruction) {
+  announce('')
+  try {
+    await api(taskPath+'/messages',{instruction},true)
+  } catch (error) {
+    await report(error)
+    throw error
+  }
+  announce('Instruction queued.')
+}
+
 async function detail() {
   show('detail',true)
+  const {mountConversation} = await import('/assets/conversation.js')
+  drawConversation = mountConversation(el('conversation'))
   render(await api(taskPath),true)
   source = new EventSource(taskPath+'/events')
   let first = true
@@ -213,14 +232,6 @@ async function detail() {
       renderEntries(page.entries)
     } catch(error) { await report(error) }
     finally { button.disabled = false }
-  })
-  guard(el('steer'),async () => {
-    const draft = el('message')
-    const instruction = draft.value
-    await api(taskPath+'/messages',{instruction},true)
-    if (draft.value === instruction) draft.value = ''
-    announce('Instruction queued.')
-    render(await api(taskPath))
   })
   guard(el('resume'),async () => {
     const data = operation ? {operationId:operation,disposition:el('disposition').value} : {}

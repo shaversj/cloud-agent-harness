@@ -7,23 +7,42 @@ import { readTaskStorage } from '../store/pi-postgres.ts'
 import { modelUsage } from '../runtime/session.ts'
 import { scrub } from './verification.ts'
 
+export type TranscriptEntry = {
+  id: number
+  kind: string
+  text: string
+  toolCalls?: { id: string; name: string }[]
+  toolResult?: { id: string; name: string; failed: boolean }
+}
+
 export type Detail = {
-  entries: { id: number; kind: string; text: string }[]
+  entries: TranscriptEntry[]
   before?: number
   usage: ReturnType<typeof modelUsage>
 }
-export function entryText(entry: EntryRecord) {
+export function entryText(entry: EntryRecord): TranscriptEntry {
   const parts: string[] = []
+  const toolCalls: NonNullable<TranscriptEntry['toolCalls']> = []
+  let toolResult: TranscriptEntry['toolResult']
   for (const message of entry.model ?? []) {
+    if (message.role === 'toolResult') {
+      toolResult = { id: message.toolCallId, name: message.toolName, failed: message.isError }
+    }
     if ('toolName' in message && typeof message.toolName === 'string') parts.push(message.toolName)
     if (typeof message.content === 'string') parts.push(message.content)
     else if (Array.isArray(message.content))
       for (const part of message.content) {
         if (part.type === 'text') parts.push(part.text)
-        else if (part.type === 'toolCall') parts.push('Calling ' + part.name)
+        else if (part.type === 'toolCall') {
+          parts.push('Calling ' + part.name)
+          toolCalls.push({ id: part.id, name: part.name })
+        }
       }
   }
-  return { id: Number(entry.id), kind: entry.kind, text: scrub(parts.join('\n').slice(0, 4000)) }
+  const result: TranscriptEntry = { id: Number(entry.id), kind: entry.kind, text: scrub(parts.join('\n').slice(0, 4000)) }
+  if (toolCalls.length) result.toolCalls = toolCalls
+  if (toolResult) result.toolResult = toolResult
+  return result
 }
 export async function transcript(
   root: Conversation,

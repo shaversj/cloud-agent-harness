@@ -89,7 +89,11 @@ api --no-buffer "$task_url/events"
 
 Each connection starts with a `snapshot` event. Its JSON has the same shape as task detail. Subsequent snapshots replace the current view when it changes. A `heartbeat` carries `{}` during idle periods. Reconnect by opening the same URL. The server sends a fresh snapshot even if the client supplies `Last-Event-ID`.
 
-A detail page contains up to 50 transcript entries, oldest first, each with `id`, `kind` and `text`. When the response includes `before`, pass that positive integer to `GET /api/tasks/{id}?before=…` for entries strictly older than the cursor. Stop when the field is absent. Clients retaining older pages can merge entries by ID within the task. The `usage` array reports per-model tokens and `costUsd` when available. A null cost means pricing is unavailable.
+Task detail includes the Factory card title in `task.title` when available. Direct submissions return `null`.
+
+A detail page contains up to 50 transcript entries, oldest first, each with `id`, `kind` and `text`. Assistant entries can include `toolCalls` with an `id` and `name` for each call. A tool result can include `toolResult` with the matching `id`, `name`, and `failed` flag. The text field contains the bounded, redacted output. Calls and results can arrive on different pages.
+
+When the response includes `before`, pass that positive integer to `GET /api/tasks/{id}?before=…` for entries strictly older than the cursor. Stop when the field is absent. Clients retaining older pages can merge entries by ID within the task. The `usage` array reports per-model tokens and `costUsd` when available. A null cost means pricing is unavailable.
 
 **Steer.** Send a new instruction while the agent works or while its PR awaits review. The first admission returns `202` with `{"taskId":"…","accepted":true}`. An identical retry returns `accepted: false` because the instruction is already recorded.
 

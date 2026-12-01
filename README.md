@@ -46,7 +46,7 @@ Start in the repository root on a Linux host with Node.js 24, Git, Make, Docker 
 
 Open **Factory** at `/factory` in the web UI. Select **New work item**, choose a repository, and enter a title and instruction. Anyone with access to that repository can read the card. **Claim and run** queues a task under your account using the configured default model.
 
-The card follows the task through verification and PR review. As the claimant, you can open the task, read the transcript, and send a follow-up to the same conversation. Use **My tasks** to find your runs, including tasks you started privately.
+Open the task to review its verification result and PR. The conversation shows the agent’s replies and lets you expand tool activity or send a follow-up. As the claimant, you can open the task, read the transcript, and send a follow-up to the same conversation. Use **My tasks** to find your runs, including tasks you started privately.
 
 To use the same board from a terminal, run the following from a harness checkout with Node.js 24 and dependencies installed (`npm ci`). Sign in with your harness account when prompted.
 

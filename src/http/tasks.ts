@@ -5,6 +5,7 @@ import { shaPattern } from '../github/app.ts'
 import type { Repository } from '../github/app.ts'
 import { Conflict } from '../store/catalog.ts'
 import type { BoardRecord, Catalog, Phase, Task } from '../store/catalog.ts'
+import type { TranscriptEntry } from '../tasks/transcript.ts'
 import { scrub } from '../tasks/verification.ts'
 import { serveWeb } from '../web/tasks.ts'
 import { authenticate, sameOriginWrite } from './auth.ts'
@@ -12,7 +13,7 @@ import type { AppEnv, User } from './auth.ts'
 import { taskEvents } from './events.ts'
 
 export type ModelChoice = { provider:string; modelId:string; name:string; isDefault:boolean }
-export type TaskDetails = { entries:{id:number; kind:string; text:string}[]; before?:number; usage:unknown }
+export type TaskDetails = { entries:TranscriptEntry[]; before?:number; usage:unknown }
 export type AppOptions = {
   catalog:Pick<Catalog,'create'|'findSubmission'|'get'|'list'|'control'|'enqueue'|'addWorkItem'|'workItems'|'dispatchWorkItem'>
   users:User[]
@@ -151,8 +152,21 @@ export function createApp(options:AppOptions) {
     const details = await options.details(task,before)
     const entries = details.entries.filter(entry=>Number.isSafeInteger(entry.id)).sort((a,b)=>a.id-b.id)
     const page = entries.slice(-50)
-    return {task:summary(task), entries:page.map(({id,kind,text})=>({id,kind:clean(kind,128),text:clean(text,4096)})),
-      before:page.length < entries.length ? page[0].id : details.before, usage:safeUsage(details.usage)}
+    return {
+      task: {...summary(task), title: task.work_title ? clean(task.work_title,160) : null},
+      entries: page.map(({id,kind,text,toolCalls,toolResult}) => {
+        const entry: TranscriptEntry = {id, kind:clean(kind,128), text:clean(text,4096)}
+        if (toolCalls?.length) {
+          entry.toolCalls = toolCalls.slice(0,128).map(call => ({id:clean(call.id,256),name:clean(call.name,128)}))
+        }
+        if (toolResult) {
+          entry.toolResult = {id:clean(toolResult.id,256), name:clean(toolResult.name,128), failed:toolResult.failed}
+        }
+        return entry
+      }),
+      before: page.length < entries.length ? page[0].id : details.before,
+      usage: safeUsage(details.usage),
+    }
   }
 
   function boardRepos(user: User) {
